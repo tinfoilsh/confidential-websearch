@@ -44,6 +44,7 @@ func (m *mockSearchProvider) Name() string { return "mock" }
 type mockFetcher struct {
 	pages   []fetch.FetchedPage
 	results []fetch.URLResult
+	fetched []string
 }
 
 type mockSafeguard struct {
@@ -76,6 +77,7 @@ func (m *mockPIIRedactor) Redact(_ context.Context, content string, _ string, _ 
 }
 
 func (m *mockFetcher) FetchURLs(ctx context.Context, urls []string) []fetch.FetchedPage {
+	m.fetched = append(m.fetched, urls...)
 	if m.pages != nil {
 		return m.pages
 	}
@@ -87,6 +89,7 @@ func (m *mockFetcher) FetchURLs(ctx context.Context, urls []string) []fetch.Fetc
 }
 
 func (m *mockFetcher) FetchURLResults(ctx context.Context, urls []string) []fetch.URLResult {
+	m.fetched = append(m.fetched, urls...)
 	if m.results != nil {
 		return m.results
 	}
@@ -467,6 +470,152 @@ func TestFetchHandler_AllowedDomainsAllRejected(t *testing.T) {
 	}
 	if len(result.Pages) != 0 {
 		t.Fatalf("expected no pages when all URLs rejected, got %d", len(result.Pages))
+	}
+}
+
+func TestFetchHandler_ExcludedDomains(t *testing.T) {
+	const (
+		excludedError = "host is in excluded_domains filter"
+		allowedError  = "host is not in allowed_domains filter"
+		noHostError   = "no readable host"
+	)
+	tests := []struct {
+		name        string
+		args        FetchArgs
+		wantFetched []string
+		wantErrors  map[string]string
+	}{
+		{
+			name: "exact host is refused",
+			args: FetchArgs{
+				URLs:            []string{"https://example.com/page"},
+				ExcludedDomains: []string{"example.com"},
+			},
+			wantErrors: map[string]string{"https://example.com/page": excludedError},
+		},
+		{
+			name: "subdomain is refused",
+			args: FetchArgs{
+				URLs:            []string{"https://docs.example.com/page", "https://a.b.example.com:8443/"},
+				ExcludedDomains: []string{"example.com"},
+			},
+			wantErrors: map[string]string{
+				"https://docs.example.com/page": excludedError,
+				"https://a.b.example.com:8443/": excludedError,
+			},
+		},
+		{
+			name: "other hosts are fetched",
+			args: FetchArgs{
+				URLs: []string{
+					"https://example.org/page",
+					"https://notexample.com/page",
+					"https://example.com.other.net/page",
+					"https://other.net/example.com",
+				},
+				ExcludedDomains: []string{"example.com"},
+			},
+			wantFetched: []string{
+				"https://example.org/page",
+				"https://notexample.com/page",
+				"https://example.com.other.net/page",
+				"https://other.net/example.com",
+			},
+		},
+		{
+			name: "URL must pass both filters",
+			args: FetchArgs{
+				URLs: []string{
+					"https://docs.python.org/3/tutorial",
+					"https://bugs.python.org/issue1",
+					"https://evil.example.com/takeover",
+				},
+				AllowedDomains:  []string{"python.org"},
+				ExcludedDomains: []string{"bugs.python.org"},
+			},
+			wantFetched: []string{"https://docs.python.org/3/tutorial"},
+			wantErrors: map[string]string{
+				"https://bugs.python.org/issue1":    excludedError,
+				"https://evil.example.com/takeover": allowedError,
+			},
+		},
+		{
+			name: "domains and hosts are normalized",
+			args: FetchArgs{
+				URLs:            []string{"https://Docs.Example.COM/page", " https://example.com/page ", "https://example.org/page"},
+				ExcludedDomains: []string{" Example.com "},
+			},
+			wantFetched: []string{"https://example.org/page"},
+			wantErrors: map[string]string{
+				"https://Docs.Example.COM/page": excludedError,
+				" https://example.com/page ":    excludedError,
+			},
+		},
+		{
+			name: "fully qualified host is refused",
+			args: FetchArgs{
+				URLs:            []string{"https://example.com./page"},
+				ExcludedDomains: []string{"example.com"},
+			},
+			wantErrors: map[string]string{"https://example.com./page": excludedError},
+		},
+		{
+			name: "fully qualified exclusion is applied",
+			args: FetchArgs{
+				URLs:            []string{"https://example.com/page", "https://docs.example.com/page"},
+				ExcludedDomains: []string{"example.com."},
+			},
+			wantErrors: map[string]string{
+				"https://example.com/page":      excludedError,
+				"https://docs.example.com/page": excludedError,
+			},
+		},
+		{
+			name: "URL without a host is refused",
+			args: FetchArgs{
+				URLs:            []string{"example.com/page"},
+				ExcludedDomains: []string{"example.com"},
+			},
+			wantErrors: map[string]string{"example.com/page": noHostError},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fetcher := &mockFetcher{}
+			svc := tools.NewService(nil, fetcher, nil, nil, nil)
+			handler := newFetchHandler(svc, &config.Config{}, nil)
+
+			_, result, err := handler(context.Background(), &mcp.CallToolRequest{}, tc.args)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !stringSlicesEqual(fetcher.fetched, tc.wantFetched) {
+				t.Fatalf("expected fetcher to receive %v, got %v", tc.wantFetched, fetcher.fetched)
+			}
+			if len(result.Results) != len(tc.args.URLs) {
+				t.Fatalf("expected one result per URL, got %+v", result.Results)
+			}
+			resultByURL := map[string]fetch.URLResult{}
+			for _, r := range result.Results {
+				resultByURL[r.URL] = r
+			}
+			for _, rawURL := range tc.args.URLs {
+				got := resultByURL[rawURL]
+				wantError, refused := tc.wantErrors[rawURL]
+				if !refused {
+					if got.Status != fetch.FetchStatusCompleted {
+						t.Errorf("expected %q to be fetched, got %+v", rawURL, got)
+					}
+					continue
+				}
+				if got.Status != fetch.FetchStatusFailed || !strings.Contains(got.Error, wantError) {
+					t.Errorf("expected %q to fail with %q, got %+v", rawURL, wantError, got)
+				}
+			}
+			if len(result.Pages) != len(tc.wantFetched) {
+				t.Fatalf("expected %d pages, got %+v", len(tc.wantFetched), result.Pages)
+			}
+		})
 	}
 }
 
@@ -884,5 +1033,57 @@ func TestMCPHTTP_PIIRedactionMetadata(t *testing.T) {
 				t.Fatalf("text and structured results differ: %#v vs %#v", textResult, structured)
 			}
 		})
+	}
+}
+
+func TestMCPHTTP_FetchAppliesExcludedDomains(t *testing.T) {
+	const excludedURL = "https://docs.example.com/page"
+	const fetchedURL = "https://example.org/page"
+	fetcher := &mockFetcher{}
+	svc := tools.NewService(nil, fetcher, nil, nil, nil)
+	handler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+		return NewMCPServer(svc, &config.Config{}, config.ToolDescriptions{}, nil, "test", r)
+	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+	body, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "fetch", "arguments": map[string]any{
+			"urls":             []string{excludedURL, fetchedURL},
+			"excluded_domains": []string{"example.com"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(string(body)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	if response.Code != http.StatusOK {
+		t.Fatalf("HTTP %d: %s", response.Code, response.Body.String())
+	}
+	var envelope struct {
+		Result struct {
+			IsError           bool        `json:"isError"`
+			StructuredContent FetchResult `json:"structuredContent"`
+		} `json:"result"`
+		Error json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if len(envelope.Error) > 0 || envelope.Result.IsError {
+		t.Fatalf("unexpected error response: %s", response.Body.String())
+	}
+	if !stringSlicesEqual(fetcher.fetched, []string{fetchedURL}) {
+		t.Fatalf("expected only %q to be fetched, got %v", fetchedURL, fetcher.fetched)
+	}
+	statusByURL := map[string]string{}
+	for _, r := range envelope.Result.StructuredContent.Results {
+		statusByURL[r.URL] = r.Status
+	}
+	want := map[string]string{excludedURL: fetch.FetchStatusFailed, fetchedURL: fetch.FetchStatusCompleted}
+	if !reflect.DeepEqual(statusByURL, want) {
+		t.Fatalf("expected statuses %v, got %v", want, statusByURL)
 	}
 }
