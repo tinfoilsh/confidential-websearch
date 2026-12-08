@@ -26,5 +26,5 @@ tools:
     description: >-
       Fetch one or more web pages and return the rendered markdown content
       for deeper reading after search. Accepted arguments: urls (required,
-      []string, max 20); allowed_domains ([]string). Unknown arguments are
-      silently ignored.
+      []string, max 20); allowed_domains ([]string); excluded_domains
+      ([]string). Unknown arguments are silently ignored.

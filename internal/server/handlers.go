@@ -102,8 +102,9 @@ type SearchResult struct {
 }
 
 type FetchArgs struct {
-	URLs           []string `json:"urls" jsonschema:"One or more HTTP/HTTPS URLs to fetch. Each page is rendered in a headless browser and converted to clean markdown. Maximum 20 URLs per request."`
-	AllowedDomains []string `json:"allowed_domains,omitempty" jsonschema:"If set, reject any URL whose host is not in the list. Maps to OpenAI filters.allowed_domains."`
+	URLs            []string `json:"urls" jsonschema:"One or more HTTP/HTTPS URLs to fetch. Each page is rendered in a headless browser and converted to clean markdown. Maximum 20 URLs per request."`
+	AllowedDomains  []string `json:"allowed_domains,omitempty" jsonschema:"If set, reject any URL whose host is not in the list. Maps to OpenAI filters.allowed_domains."`
+	ExcludedDomains []string `json:"excluded_domains,omitempty" jsonschema:"If set, reject any URL whose host is in the list or is a subdomain of a listed domain."`
 }
 
 type FetchResult struct {
@@ -196,7 +197,7 @@ func newFetchHandler(svc *tools.Service, cfg *config.Config, httpReq *http.Reque
 			return nil, FetchResult{}, fmt.Errorf("'urls' must contain at most %d entries", tools.MaxFetchURLs)
 		}
 
-		urls, rejected := splitAllowedURLs(args.URLs, normalizeDomains(args.AllowedDomains))
+		urls, rejected := splitAllowedURLs(args.URLs, normalizeDomains(args.AllowedDomains), normalizeDomains(args.ExcludedDomains))
 		if len(urls) == 0 {
 			return nil, FetchResult{Results: rejected}, nil
 		}
@@ -314,23 +315,29 @@ func normalizeDomains(domains []string) []string {
 }
 
 // splitAllowedURLs partitions the requested URLs into ones whose host is
-// allowed by the domain filter and pre-built failure records for the rest.
-// When the filter is empty, every URL is considered allowed.
-func splitAllowedURLs(urls, allowedDomains []string) ([]string, []fetch.URLResult) {
-	if len(allowedDomains) == 0 {
+// allowed by the domain filters and pre-built failure records for the rest.
+// When both filters are empty, every URL is considered allowed.
+func splitAllowedURLs(urls, allowedDomains, excludedDomains []string) ([]string, []fetch.URLResult) {
+	if len(allowedDomains) == 0 && len(excludedDomains) == 0 {
 		return urls, nil
 	}
 	allowed := make([]string, 0, len(urls))
 	rejected := make([]fetch.URLResult, 0)
 	for _, raw := range urls {
-		if hostAllowed(raw, allowedDomains) {
+		reason := ""
+		if len(allowedDomains) > 0 && !hostAllowed(raw, allowedDomains) {
+			reason = fmt.Sprintf("host is not in allowed_domains filter (%s)", strings.Join(allowedDomains, ", "))
+		} else if len(excludedDomains) > 0 {
+			reason = excludedDomainsRejection(raw, excludedDomains)
+		}
+		if reason == "" {
 			allowed = append(allowed, raw)
 			continue
 		}
 		rejected = append(rejected, fetch.URLResult{
 			URL:    raw,
 			Status: fetch.FetchStatusFailed,
-			Error:  fmt.Sprintf("host is not in allowed_domains filter (%s)", strings.Join(allowedDomains, ", ")),
+			Error:  reason,
 		})
 	}
 	return allowed, rejected
@@ -348,7 +355,32 @@ func hostAllowed(rawURL string, allowedDomains []string) bool {
 	if host == "" {
 		return false
 	}
-	for _, domain := range allowedDomains {
+	return hostInDomains(host, allowedDomains)
+}
+
+// excludedDomainsRejection returns why rawURL fails the excluded-domain
+// filter, or an empty string when it passes. Entries match the same way as in
+// hostAllowed. A URL with no readable host is refused because the fetch
+// provider could still resolve it to an excluded site.
+func excludedDomainsRejection(rawURL string, excludedDomains []string) string {
+	host := ""
+	if parsed, err := url.Parse(strings.TrimSpace(rawURL)); err == nil {
+		// A trailing dot is the fully qualified spelling of the same host.
+		host = strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
+	}
+	if host == "" {
+		return "URL has no readable host to check against excluded_domains filter"
+	}
+	if hostInDomains(host, excludedDomains) {
+		return fmt.Sprintf("host is in excluded_domains filter (%s)", strings.Join(excludedDomains, ", "))
+	}
+	return ""
+}
+
+// hostInDomains reports whether host equals one of domains or is a subdomain
+// of one.
+func hostInDomains(host string, domains []string) bool {
+	for _, domain := range domains {
 		if host == domain || strings.HasSuffix(host, "."+domain) {
 			return true
 		}
