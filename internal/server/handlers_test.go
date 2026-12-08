@@ -560,6 +560,17 @@ func TestFetchHandler_ExcludedDomains(t *testing.T) {
 			wantErrors: map[string]string{"https://example.com./page": excludedError},
 		},
 		{
+			name: "fully qualified exclusion is applied",
+			args: FetchArgs{
+				URLs:            []string{"https://example.com/page", "https://docs.example.com/page"},
+				ExcludedDomains: []string{"example.com."},
+			},
+			wantErrors: map[string]string{
+				"https://example.com/page":      excludedError,
+				"https://docs.example.com/page": excludedError,
+			},
+		},
+		{
 			name: "URL without a host is refused",
 			args: FetchArgs{
 				URLs:            []string{"example.com/page"},

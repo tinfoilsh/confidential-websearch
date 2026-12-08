@@ -292,8 +292,9 @@ func validateCategoryCompatibility(category search.Category, startPublished, end
 	return nil
 }
 
-// normalizeDomains trims whitespace and lowercases each entry, dropping empties
-// and duplicates so downstream matching is case-insensitive and stable.
+// normalizeDomains trims whitespace, lowercases each entry, and removes the
+// trailing dot of a fully qualified name, dropping empties and duplicates so
+// downstream matching is case-insensitive and stable.
 func normalizeDomains(domains []string) []string {
 	if len(domains) == 0 {
 		return nil
@@ -301,7 +302,7 @@ func normalizeDomains(domains []string) []string {
 	seen := make(map[string]struct{}, len(domains))
 	out := make([]string, 0, len(domains))
 	for _, domain := range domains {
-		trimmed := strings.ToLower(strings.TrimSpace(domain))
+		trimmed := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
 		if trimmed == "" {
 			continue
 		}
