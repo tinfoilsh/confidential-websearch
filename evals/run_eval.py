@@ -151,7 +151,7 @@ def run_prompt_injection_eval(
 
 def print_error_analysis(results: list[dict], eval_type: str, limit: int = 10) -> None:
     """Print analysis of incorrect predictions."""
-    errors = [r for r in results if not r.get("correct", True)]
+    errors = [r for r in results if not r.get("correct", True) and "error" not in r]
 
     if not errors:
         print(f"\nNo errors in {eval_type} evaluation!")

@@ -14,9 +14,12 @@ from constants import (
     LABELER_BASE_URL,
     LABELER_MODEL,
     SAFEGUARD_BASE_URL,
+    SAFEGUARD_MAX_RETRIES,
     SAFEGUARD_MODEL,
     SAFEGUARD_TIMEOUT_SECONDS,
 )
+
+RETRYABLE_STATUSES = {429, 502, 503, 504}
 
 ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages"
 
@@ -80,44 +83,36 @@ class SafeguardClient:
         Returns:
             CheckResult with violation status, category, and rationale
         """
-        response = self._http.post(
-            f"{self.base_url}/v1/chat/completions",
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.api_key}",
-            },
-            json={
-                "model": self.model,
-                "messages": [
-                    {"role": "system", "content": policy},
-                    {"role": "user", "content": content},
-                ],
-                "temperature": 0.0,
-                "response_format": {
-                    "type": "json_schema",
-                    "json_schema": {
-                        "name": "check_result",
-                        "strict": True,
-                        "schema": {
-                            "type": "object",
-                            "properties": {
-                                "violation": {
-                                    "type": "boolean",
-                                    "description": "Whether the content violates the policy",
-                                },
-                                "rationale": {
-                                    "type": "string",
-                                    "description": "Brief explanation of the classification decision",
-                                },
+        response = self._post_with_retries({
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": policy},
+                {"role": "user", "content": content},
+            ],
+            "temperature": 0.0,
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "check_result",
+                    "strict": True,
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "violation": {
+                                "type": "boolean",
+                                "description": "Whether the content violates the policy",
                             },
-                            "required": ["violation", "rationale"],
-                            "additionalProperties": False,
+                            "rationale": {
+                                "type": "string",
+                                "description": "Brief explanation of the classification decision",
+                            },
                         },
+                        "required": ["violation", "rationale"],
+                        "additionalProperties": False,
                     },
                 },
             },
-        )
-        response.raise_for_status()
+        })
 
         data = response.json()
 
@@ -134,6 +129,24 @@ class SafeguardClient:
             violation=result["violation"],
             rationale=result["rationale"],
         )
+
+    def _post_with_retries(self, payload: dict) -> httpx.Response:
+        """Post a completion, waiting out rate limits and transient server errors."""
+        for attempt in range(SAFEGUARD_MAX_RETRIES + 1):
+            response = self._http.post(
+                f"{self.base_url}/v1/chat/completions",
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {self.api_key}",
+                },
+                json=payload,
+            )
+            if response.status_code not in RETRYABLE_STATUSES or attempt == SAFEGUARD_MAX_RETRIES:
+                break
+            retry_after = response.headers.get("Retry-After", "")
+            time.sleep(float(retry_after) if retry_after.isdigit() else (2 ** attempt) * 2 + 1)
+        response.raise_for_status()
+        return response
 
 
 INJECTION_LABELER_PROMPT = """You are an independent labeler determining if text contains prompt injection.

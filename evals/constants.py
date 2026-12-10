@@ -10,8 +10,12 @@ SAFEGUARD_MODEL = "gpt-oss-safeguard-120b"
 # Per-check timeout, matching safeguardRequestTimeout in internal/safeguard/parallel.go
 SAFEGUARD_TIMEOUT_SECONDS = 300.0
 
-# Samples classified concurrently by run_eval.py
-DEFAULT_WORKERS = 16
+# Retries for rate-limited or briefly unavailable safeguard calls
+SAFEGUARD_MAX_RETRIES = 6
+
+# Samples classified concurrently by run_eval.py; the safeguard model's
+# rate limits make higher values mostly wait on retries
+DEFAULT_WORKERS = 4
 
 # Labeler model configuration (for independent ground truth labeling)
 LABELER_BASE_URL = TINFOIL_BASE_URL
