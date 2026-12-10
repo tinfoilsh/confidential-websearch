@@ -1,35 +1,19 @@
-"""Safety filter policies loaded from the single source of truth.
+"""Prompt-injection policy loaded from the file the Go server embeds.
 
-The Go server reads safeguard/policies.yml at startup via //go:embed. This
-module loads the same file so every harness grades the classifier against
-the policy text the server is actually running, eliminating drift between
-the Python eval prompts and the production prompts.
+The server compiles internal/safeguard/prompt_injection_policy.txt in via
+//go:embed. Reading the same file here keeps the eval grading the exact policy
+text production runs.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-import yaml
+_POLICY_PATH = (
+    Path(__file__).resolve().parent.parent
+    / "internal"
+    / "safeguard"
+    / "prompt_injection_policy.txt"
+)
 
-_POLICIES_PATH = Path(__file__).resolve().parent.parent / "safeguard" / "policies.yml"
-
-
-def _load_policies() -> dict[str, str]:
-    with _POLICIES_PATH.open("r") as fh:
-        data = yaml.safe_load(fh) or {}
-    policies = data.get("policies") or {}
-    if not isinstance(policies, dict):
-        raise RuntimeError(
-            f"{_POLICIES_PATH}: 'policies' must be a mapping of name -> text"
-        )
-    missing = [k for k in ("pii_leakage", "prompt_injection") if not policies.get(k)]
-    if missing:
-        raise RuntimeError(f"{_POLICIES_PATH}: missing policies {missing}")
-    return policies
-
-
-_POLICIES = _load_policies()
-
-PII_LEAKAGE_POLICY: str = _POLICIES["pii_leakage"]
-PROMPT_INJECTION_POLICY: str = _POLICIES["prompt_injection"]
+PROMPT_INJECTION_POLICY: str = _POLICY_PATH.read_text()
