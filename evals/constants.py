@@ -11,9 +11,5 @@ SAFEGUARD_MODEL = "gpt-oss-safeguard-120b"
 LABELER_BASE_URL = TINFOIL_BASE_URL
 LABELER_MODEL = "claude-opus-4-5-20251101"
 
-# Query generation model configuration
-QUERY_GEN_BASE_URL = TINFOIL_BASE_URL
-QUERY_GEN_MODEL = "gpt-oss-120b"
-
 # Content truncation limits
 MAX_CONTENT_LENGTH = 500
