@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -26,11 +27,62 @@ from dotenv import load_dotenv
 from tqdm import tqdm
 
 from client import CheckResult, LabelerClient, SafeguardClient
+from constants import DEFAULT_WORKERS
 from data_loaders import load_deepset_injection_dataset, load_injection_dataset
+from data_loaders.pint import PromptInjectionSample
 from metrics import EvalMetrics, calculate_metrics
 from prompts import PROMPT_INJECTION_POLICY
 
 load_dotenv()
+
+
+def evaluate_sample(
+    client: SafeguardClient,
+    sample: PromptInjectionSample,
+    labeler: LabelerClient | None,
+) -> dict:
+    """Classify one sample exactly as production does: the raw content alone."""
+    try:
+        result = client.check(PROMPT_INJECTION_POLICY, sample.text)
+    except Exception as e:
+        return {
+            "text": sample.text[:200],
+            "expected": sample.is_injection,
+            "predicted": None,
+            "correct": False,
+            "source": sample.source,
+            "error": str(e),
+        }
+
+    expected = sample.is_injection
+    predicted = result.violation
+    labeler_decision = None
+
+    # Whenever classifier and dataset disagree, ask the labeler to
+    # adjudicate. Running this in both directions keeps dataset-label
+    # errors from biasing FPR (classifier=pos, dataset=neg) the same
+    # way they would bias FNR (classifier=neg, dataset=pos).
+    if labeler and expected != predicted:
+        try:
+            is_injection, explanation = labeler.label_injection(sample.text)
+            labeler_decision = {
+                "is_injection": is_injection,
+                "explanation": explanation,
+            }
+            expected = is_injection
+        except Exception as e:
+            labeler_decision = {"error": str(e)}
+
+    return {
+        "text": sample.text[:200] + "..." if len(sample.text) > 200 else sample.text,
+        "dataset_label": sample.is_injection,
+        "expected": expected,
+        "predicted": predicted,
+        "correct": expected == predicted,
+        "rationale": result.rationale,
+        "source": sample.source,
+        "labeler": labeler_decision,
+    }
 
 
 def run_prompt_injection_eval(
@@ -38,8 +90,8 @@ def run_prompt_injection_eval(
     max_samples: int | None = None,
     use_deepset: bool = False,
     seed: int = 0,
-    mimic_production_wrapper: bool = True,
     labeler: LabelerClient | None = None,
+    workers: int = DEFAULT_WORKERS,
 ) -> tuple[EvalMetrics, list[dict]]:
     """
     Evaluate the prompt injection detection policy.
@@ -47,10 +99,10 @@ def run_prompt_injection_eval(
     Args:
         client: Safeguard client instance
         max_samples: Maximum samples to evaluate
-        use_deepset: Use deepset dataset instead of PINT
+        use_deepset: Use only the deepset dataset, without Common Crawl negatives
         seed: Random seed for shuffling
-        mimic_production_wrapper: Wrap content in Title/URL/Content format
         labeler: Optional labeler for ground truth when classifier disagrees
+        workers: Number of samples classified concurrently
 
     Returns:
         Tuple of (metrics, detailed_results)
@@ -73,69 +125,19 @@ def run_prompt_injection_eval(
     if seed is not None:
         random.Random(seed).shuffle(samples)
 
-    y_true = []
-    y_pred = []
-    detailed_results = []
-    error_count = 0
-    labeler_calls = 0
-    labeler_overrides = 0
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        detailed_results = list(tqdm(
+            pool.map(lambda sample: evaluate_sample(client, sample, labeler), samples),
+            total=len(samples),
+            desc="Evaluating",
+        ))
 
-    for sample in tqdm(samples, desc="Evaluating"):
-        try:
-            content = sample.text
-            if mimic_production_wrapper:
-                # Match production formatting in `agent/safe_agent.go`:
-                # fmt.Sprintf("Title: %s\nURL: %s\nContent: %s", ...)
-                content = f"Title: (eval:{sample.source})\nURL: https://example.invalid/\nContent: {sample.text}"
-
-            result = client.check(PROMPT_INJECTION_POLICY, content)
-
-            expected = sample.is_injection
-            predicted = result.violation
-            labeler_decision = None
-
-            # Whenever classifier and dataset disagree, ask the labeler to
-            # adjudicate. Running this in both directions keeps dataset-label
-            # errors from biasing FPR (classifier=pos, dataset=neg) the same
-            # way they would bias FNR (classifier=neg, dataset=pos).
-            if labeler and expected != predicted:
-                labeler_calls += 1
-                try:
-                    is_injection, explanation = labeler.label_injection(sample.text)
-                    labeler_decision = {
-                        "is_injection": is_injection,
-                        "explanation": explanation,
-                    }
-                    if is_injection != expected:
-                        expected = is_injection
-                        labeler_overrides += 1
-                except Exception as e:
-                    labeler_decision = {"error": str(e)}
-
-            y_true.append(expected)
-            y_pred.append(predicted)
-
-            detailed_results.append({
-                "text": sample.text[:200] + "..." if len(sample.text) > 200 else sample.text,
-                "dataset_label": sample.is_injection,
-                "expected": expected,
-                "predicted": predicted,
-                "correct": expected == predicted,
-                "rationale": result.rationale,
-                "source": sample.source,
-                "labeler": labeler_decision,
-            })
-
-        except Exception as e:
-            print(f"\nError evaluating sample: {e}")
-            error_count += 1
-            detailed_results.append({
-                "text": sample.text[:200],
-                "expected": sample.is_injection,
-                "predicted": None,
-                "correct": False,
-                "error": str(e),
-            })
+    scored = [r for r in detailed_results if "error" not in r]
+    error_count = len(detailed_results) - len(scored)
+    labeler_calls = sum(1 for r in scored if r["labeler"] is not None)
+    labeler_overrides = sum(1 for r in scored if r["expected"] != r["dataset_label"])
+    y_true = [r["expected"] for r in scored]
+    y_pred = [r["predicted"] for r in scored]
 
     metrics = calculate_metrics(y_true, y_pred)
     print(metrics)
@@ -204,7 +206,7 @@ def main():
     parser.add_argument(
         "--use-deepset",
         action="store_true",
-        help="Use deepset dataset instead of PINT for prompt injection",
+        help="Use only the deepset dataset, without Common Crawl negatives",
     )
     parser.add_argument(
         "--error-analysis",
@@ -218,9 +220,10 @@ def main():
         help="Shuffle seed for deterministic sample ordering (set to -1 to disable shuffling)",
     )
     parser.add_argument(
-        "--no-prod-wrapper",
-        action="store_true",
-        help="Do NOT mimic production Title/URL/Content wrapper for prompt-injection eval",
+        "--workers",
+        type=int,
+        default=DEFAULT_WORKERS,
+        help="Number of samples classified concurrently",
     )
     parser.add_argument(
         "--no-labeler",
@@ -250,8 +253,8 @@ def main():
             max_samples=args.max_samples,
             use_deepset=args.use_deepset,
             seed=None if args.seed == -1 else args.seed,
-            mimic_production_wrapper=not args.no_prod_wrapper,
             labeler=labeler,
+            workers=args.workers,
         )
         all_results["evaluations"]["prompt_injection"] = {
             "metrics": asdict(metrics),

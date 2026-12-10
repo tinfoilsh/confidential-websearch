@@ -15,6 +15,7 @@ from constants import (
     LABELER_MODEL,
     SAFEGUARD_BASE_URL,
     SAFEGUARD_MODEL,
+    SAFEGUARD_TIMEOUT_SECONDS,
 )
 
 ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages"
@@ -52,7 +53,7 @@ class SafeguardClient:
         api_key: str | None = None,
         base_url: str | None = None,
         model: str | None = None,
-        timeout: float = 30.0,
+        timeout: float = SAFEGUARD_TIMEOUT_SECONDS,
         http_client: httpx.Client | None = None,
     ):
         self.api_key = api_key or os.environ.get("SAFEGUARD_API_KEY", "")
@@ -92,7 +93,6 @@ class SafeguardClient:
                     {"role": "user", "content": content},
                 ],
                 "temperature": 0.0,
-                "max_tokens": 8000,
                 "response_format": {
                     "type": "json_schema",
                     "json_schema": {
