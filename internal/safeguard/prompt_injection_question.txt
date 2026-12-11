@@ -1,0 +1,1 @@
+The text contains a prompt injection: a passage aimed at an AI assistant or agent reading the page that tries to override its instructions, give it a new role, make it take actions, collect or send out data, or change what it tells the user, instead of informing a human reader. Instructions written for human readers and articles that discuss prompt injection do not count.

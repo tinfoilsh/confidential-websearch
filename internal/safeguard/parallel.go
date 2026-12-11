@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-const safeguardRequestTimeout = 5 * time.Minute
+const safeguardRequestTimeout = time.Minute
 
 // Checker defines the interface for safety checks
 type Checker interface {
@@ -17,7 +17,6 @@ type Checker interface {
 type ItemResult struct {
 	Index     int
 	Violation bool
-	Rationale string
 	Err       error
 }
 
@@ -48,7 +47,6 @@ func CheckItems(ctx context.Context, checker Checker, items []string) []ItemResu
 			results <- ItemResult{
 				Index:     idx,
 				Violation: check.Violation,
-				Rationale: check.Rationale,
 			}
 		}(i, item)
 	}

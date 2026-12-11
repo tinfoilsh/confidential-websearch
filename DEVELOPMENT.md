@@ -55,3 +55,11 @@ Set `CONTEXT_SIZES="medium"` for a quick run or `SKIP_LLM_JUDGE=1` to skip judge
 ```bash
 python3 evals/analyze_websearch_eval.py evals/results/<timestamp>
 ```
+
+Grade the prompt-injection classifier with `SAFEGUARD_API_KEY` in `evals/.env`. BrowseSafe++ is gated: accept its terms on [Hugging Face](https://huggingface.co/datasets/perplexity-ai/browsesafe-plus-plus) and add `HF_TOKEN`. `--question` grades a candidate question file instead of the production one, and `--skip-pairs` selects BrowseSafe++ pairs the threshold was not tuned on. The deepset eval asks a labeler model to settle disagreements; set `LABELER_MODEL` to a Tinfoil model or provide `ANTHROPIC_API_KEY`, or pass `--no-labeler`:
+
+```bash
+python3 evals/run_eval.py --dataset browsesafe --no-labeler
+python3 evals/run_eval.py --dataset browsesafe --no-labeler --question candidate.txt --skip-pairs 500
+python3 evals/run_eval.py --dataset deepset-c4
+```

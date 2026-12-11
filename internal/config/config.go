@@ -3,13 +3,14 @@ package config
 import (
 	"os"
 	"strconv"
+
+	"github.com/tinfoilsh/confidential-websearch/internal/safeguard"
 )
 
 // Config holds the server configuration
 type Config struct {
 	TinfoilAPIKey              string
 	ExaAPIKey                  string
-	CloudflareAPIToken         string
 	ControlPlaneURL            string
 	UsageReporterID            string
 	UsageReporterSecret        string
@@ -28,13 +29,12 @@ func Load() *Config {
 	return &Config{
 		TinfoilAPIKey:              os.Getenv("TINFOIL_API_KEY"),
 		ExaAPIKey:                  os.Getenv("EXA_API_KEY"),
-		CloudflareAPIToken:         os.Getenv("CLOUDFLARE_API_TOKEN"),
 		ControlPlaneURL:            getEnv("CONTROL_PLANE_URL", "https://api.tinfoil.sh"),
 		UsageReporterID:            getEnv("USAGE_REPORTER_ID", "websearch-mcp"),
 		UsageReporterSecret:        os.Getenv("USAGE_REPORTER_SECRET"),
 		UsageContextSecret:         os.Getenv("USAGE_CONTEXT_SECRET"),
 		ListenAddr:                 getEnv("LISTEN_ADDR", ":8089"),
-		SafeguardModel:             getEnv("SAFEGUARD_MODEL", "gpt-oss-safeguard-120b"),
+		SafeguardModel:             getEnv("SAFEGUARD_MODEL", safeguard.DefaultModel),
 		PIIEnclave:                 getEnv("PII_ENCLAVE", ""),
 		PIIRepo:                    getEnv("PII_REPO", "tinfoilsh/confidential-pii-cpu"),
 		EnablePIICheck:             getEnvBool("ENABLE_PII_CHECK", true),

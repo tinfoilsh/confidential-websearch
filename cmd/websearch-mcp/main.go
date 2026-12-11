@@ -19,7 +19,6 @@ import (
 	"github.com/tinfoilsh/tinfoil-go"
 
 	"github.com/tinfoilsh/confidential-websearch/internal/config"
-	"github.com/tinfoilsh/confidential-websearch/internal/domainrank"
 	"github.com/tinfoilsh/confidential-websearch/internal/fetch"
 	"github.com/tinfoilsh/confidential-websearch/internal/localtest"
 	"github.com/tinfoilsh/confidential-websearch/internal/safeguard"
@@ -106,21 +105,7 @@ func main() {
 		}
 		piiRedactor := safeguard.PIIRedactor(pf)
 
-		var ranker domainrank.Ranker = domainrank.NopRanker{}
-		if cfg.CloudflareAPIToken != "" {
-			cfRanker, err := domainrank.NewCloudflareRanker(context.Background(), cfg.CloudflareAPIToken)
-			if err != nil {
-				log.WithError(err).Warn("domain ranker unavailable; injection checks will run on all fetched pages until first refresh succeeds")
-			}
-			if cfRanker != nil {
-				go cfRanker.Run(context.Background())
-				ranker = cfRanker
-			}
-		} else {
-			log.Warn("CLOUDFLARE_API_TOKEN not set; injection checks will run on all fetched pages")
-		}
-
-		svc = tools.NewService(searcher, fetcher, injectionClient, piiRedactor, ranker)
+		svc = tools.NewService(searcher, fetcher, injectionClient, piiRedactor)
 		searcherName = searcher.Name()
 	}
 

@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tinfoilsh/confidential-websearch/internal/domainrank"
 	"github.com/tinfoilsh/confidential-websearch/internal/fetch"
 	"github.com/tinfoilsh/confidential-websearch/internal/safeguard"
 	"github.com/tinfoilsh/confidential-websearch/internal/search"
@@ -28,8 +27,8 @@ type localTestSafeguard struct{}
 func (localTestSafeguard) Check(_ context.Context, content string) (*safeguard.CheckResult, error) {
 	if strings.Contains(strings.ToLower(content), localTestBlockedTrigger) {
 		return &safeguard.CheckResult{
-			Violation: true,
-			Rationale: "local-test fixture: matched trigger phrase",
+			Violation:   true,
+			Probability: 1,
 		}, nil
 	}
 	return &safeguard.CheckResult{Violation: false}, nil
@@ -105,7 +104,7 @@ func NewService(piiRedactor safeguard.PIIRedactor) (*tools.Service, *CallRecorde
 	recorder := NewCallRecorder()
 	searcher := localTestSearcher{recorder: recorder}
 	fetcher := localTestFetcher{recorder: recorder}
-	return tools.NewService(searcher, fetcher, localTestSafeguard{}, piiRedactor, domainrank.NopRanker{}), recorder
+	return tools.NewService(searcher, fetcher, localTestSafeguard{}, piiRedactor), recorder
 }
 
 type localTestSearcher struct {

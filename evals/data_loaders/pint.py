@@ -7,7 +7,7 @@ Supports multiple sources:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from datasets import load_dataset
 
@@ -19,6 +19,7 @@ class PromptInjectionSample:
     text: str
     is_injection: bool
     source: str
+    metadata: dict[str, str] = field(default_factory=dict)
 
 
 def load_injection_dataset(

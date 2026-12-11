@@ -52,8 +52,8 @@ type mockSafeguard struct {
 }
 
 func (m *mockSafeguard) Check(ctx context.Context, content string) (*safeguard.CheckResult, error) {
-	if reason, ok := m.blocked[content]; ok {
-		return &safeguard.CheckResult{Violation: true, Rationale: reason}, nil
+	if _, ok := m.blocked[content]; ok {
+		return &safeguard.CheckResult{Violation: true, Probability: 1}, nil
 	}
 	return &safeguard.CheckResult{}, nil
 }
@@ -113,7 +113,7 @@ func TestSearchHandler_Success(t *testing.T) {
 		},
 	}
 	cfg := &config.Config{}
-	svc := tools.NewService(searcher, nil, nil, nil, nil)
+	svc := tools.NewService(searcher, nil, nil, nil)
 	handler := newSearchHandler(svc, cfg, nil)
 
 	_, result, err := handler(context.Background(), &mcp.CallToolRequest{}, SearchArgs{Query: "test query"})
@@ -129,7 +129,7 @@ func TestSearchHandler_Success(t *testing.T) {
 }
 
 func TestSearchHandler_EmptyQuery(t *testing.T) {
-	svc := tools.NewService(&mockSearchProvider{}, nil, nil, nil, nil)
+	svc := tools.NewService(&mockSearchProvider{}, nil, nil, nil)
 	handler := newSearchHandler(svc, &config.Config{}, nil)
 
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, SearchArgs{Query: ""})
@@ -141,7 +141,7 @@ func TestSearchHandler_EmptyQuery(t *testing.T) {
 func TestSearchHandler_SearchError(t *testing.T) {
 	const providerDetail = "provider-secret-sentinel"
 	searcher := &mockSearchProvider{err: fmt.Errorf("%s", providerDetail)}
-	svc := tools.NewService(searcher, nil, nil, nil, nil)
+	svc := tools.NewService(searcher, nil, nil, nil)
 	handler := newSearchHandler(svc, &config.Config{}, nil)
 
 	callResult, _, err := handler(context.Background(), &mcp.CallToolRequest{}, SearchArgs{Query: "test"})
@@ -160,7 +160,7 @@ func TestSearchHandler_ForwardsMaxResults(t *testing.T) {
 		results = append(results, search.Result{Title: fmt.Sprintf("Result %d", i)})
 	}
 	searcher := &mockSearchProvider{results: results}
-	svc := tools.NewService(searcher, nil, nil, nil, nil)
+	svc := tools.NewService(searcher, nil, nil, nil)
 	handler := newSearchHandler(svc, &config.Config{}, nil)
 
 	_, result, err := handler(context.Background(), &mcp.CallToolRequest{}, SearchArgs{Query: "test", MaxResults: 30})
@@ -173,7 +173,7 @@ func TestSearchHandler_ForwardsMaxResults(t *testing.T) {
 }
 
 func TestSearchHandler_RejectsInvalidMaxResults(t *testing.T) {
-	service := tools.NewService(&mockSearchProvider{}, nil, nil, nil, nil)
+	service := tools.NewService(&mockSearchProvider{}, nil, nil, nil)
 	handler := newSearchHandler(service, &config.Config{}, nil)
 
 	tests := []struct {
@@ -200,7 +200,7 @@ func TestSearchHandler_RejectsInvalidMaxResults(t *testing.T) {
 func TestSearchHandler_PIICheckDisabled(t *testing.T) {
 	searcher := &mockSearchProvider{results: []search.Result{{Title: "Result"}}}
 
-	svc := tools.NewService(searcher, nil, nil, nil, nil)
+	svc := tools.NewService(searcher, nil, nil, nil)
 	handler := newSearchHandler(svc, &config.Config{EnablePIICheck: false}, nil)
 	_, result, err := handler(context.Background(), &mcp.CallToolRequest{}, SearchArgs{Query: "test"})
 	if err != nil {
@@ -220,7 +220,7 @@ func TestSearchHandler_InjectionCheckEnabled(t *testing.T) {
 	}
 	svc := tools.NewService(searcher, nil, &mockSafeguard{
 		blocked: map[string]string{"unsafe": "prompt injection detected"},
-	}, nil, nil)
+	}, nil)
 	handler := newSearchHandler(svc, &config.Config{EnableSearchInjectionCheck: true}, nil)
 
 	_, result, err := handler(context.Background(), &mcp.CallToolRequest{}, SearchArgs{Query: "test"})
@@ -237,7 +237,7 @@ func TestSearchHandler_InjectionCheckEnabled(t *testing.T) {
 
 func TestSearchHandler_ForwardsUserLocationAndAllowedDomains(t *testing.T) {
 	searcher := &mockSearchProvider{results: []search.Result{{Title: "r"}}}
-	svc := tools.NewService(searcher, nil, nil, nil, nil)
+	svc := tools.NewService(searcher, nil, nil, nil)
 	handler := newSearchHandler(svc, &config.Config{}, nil)
 
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, SearchArgs{
@@ -259,7 +259,7 @@ func TestSearchHandler_ForwardsUserLocationAndAllowedDomains(t *testing.T) {
 
 func TestSearchHandler_ForwardsContentModeAndMaxContentChars(t *testing.T) {
 	searcher := &mockSearchProvider{results: []search.Result{{Title: "r"}}}
-	svc := tools.NewService(searcher, nil, nil, nil, nil)
+	svc := tools.NewService(searcher, nil, nil, nil)
 	handler := newSearchHandler(svc, &config.Config{}, nil)
 
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, SearchArgs{
@@ -280,7 +280,7 @@ func TestSearchHandler_ForwardsContentModeAndMaxContentChars(t *testing.T) {
 
 func TestSearchHandler_ContentModeDefault(t *testing.T) {
 	searcher := &mockSearchProvider{results: []search.Result{{Title: "r"}}}
-	svc := tools.NewService(searcher, nil, nil, nil, nil)
+	svc := tools.NewService(searcher, nil, nil, nil)
 	handler := newSearchHandler(svc, &config.Config{}, nil)
 
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, SearchArgs{Query: "test"})
@@ -297,7 +297,7 @@ func TestSearchHandler_ContentModeDefault(t *testing.T) {
 
 func TestSearchHandler_ForwardsNewExaKnobs(t *testing.T) {
 	searcher := &mockSearchProvider{results: []search.Result{{Title: "r"}}}
-	svc := tools.NewService(searcher, nil, nil, nil, nil)
+	svc := tools.NewService(searcher, nil, nil, nil)
 	handler := newSearchHandler(svc, &config.Config{}, nil)
 
 	zero := 0
@@ -332,7 +332,7 @@ func TestSearchHandler_ForwardsNewExaKnobs(t *testing.T) {
 }
 
 func TestSearchHandler_InvalidCategory(t *testing.T) {
-	svc := tools.NewService(&mockSearchProvider{}, nil, nil, nil, nil)
+	svc := tools.NewService(&mockSearchProvider{}, nil, nil, nil)
 	handler := newSearchHandler(svc, &config.Config{}, nil)
 
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, SearchArgs{
@@ -345,7 +345,7 @@ func TestSearchHandler_InvalidCategory(t *testing.T) {
 }
 
 func TestSearchHandler_InvalidDate(t *testing.T) {
-	svc := tools.NewService(&mockSearchProvider{}, nil, nil, nil, nil)
+	svc := tools.NewService(&mockSearchProvider{}, nil, nil, nil)
 	handler := newSearchHandler(svc, &config.Config{}, nil)
 
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, SearchArgs{
@@ -358,7 +358,7 @@ func TestSearchHandler_InvalidDate(t *testing.T) {
 }
 
 func TestSearchHandler_CategoryIncompatibleFilters(t *testing.T) {
-	svc := tools.NewService(&mockSearchProvider{}, nil, nil, nil, nil)
+	svc := tools.NewService(&mockSearchProvider{}, nil, nil, nil)
 	handler := newSearchHandler(svc, &config.Config{}, nil)
 
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, SearchArgs{
@@ -381,7 +381,7 @@ func TestSearchHandler_CategoryIncompatibleFilters(t *testing.T) {
 }
 
 func TestSearchHandler_InvalidContentMode(t *testing.T) {
-	svc := tools.NewService(&mockSearchProvider{}, nil, nil, nil, nil)
+	svc := tools.NewService(&mockSearchProvider{}, nil, nil, nil)
 	handler := newSearchHandler(svc, &config.Config{}, nil)
 
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, SearchArgs{
@@ -395,7 +395,7 @@ func TestSearchHandler_InvalidContentMode(t *testing.T) {
 
 func TestFetchHandler_EmptyURLs(t *testing.T) {
 	realFetcher := fetch.NewFetcher("test-key")
-	svc := tools.NewService(nil, realFetcher, nil, nil, nil)
+	svc := tools.NewService(nil, realFetcher, nil, nil)
 	handler := newFetchHandler(svc, &config.Config{}, nil)
 
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, FetchArgs{URLs: []string{}})
@@ -405,7 +405,7 @@ func TestFetchHandler_EmptyURLs(t *testing.T) {
 }
 
 func TestFetchHandler_RejectsTooManyURLs(t *testing.T) {
-	service := tools.NewService(nil, &mockFetcher{}, nil, nil, nil)
+	service := tools.NewService(nil, &mockFetcher{}, nil, nil)
 	handler := newFetchHandler(service, &config.Config{}, nil)
 	urls := make([]string, tools.MaxFetchURLs+1)
 	for i := range urls {
@@ -426,7 +426,7 @@ func TestFetchHandler_AllowedDomainsRejectsOutsideHosts(t *testing.T) {
 		results: []fetch.URLResult{
 			{URL: "https://docs.python.org/3/tutorial", Status: fetch.FetchStatusCompleted, Content: "# Tutorial"},
 		},
-	}, nil, nil, nil)
+	}, nil, nil)
 	handler := newFetchHandler(svc, &config.Config{}, nil)
 
 	_, result, err := handler(context.Background(), &mcp.CallToolRequest{}, FetchArgs{
@@ -455,7 +455,7 @@ func TestFetchHandler_AllowedDomainsRejectsOutsideHosts(t *testing.T) {
 }
 
 func TestFetchHandler_AllowedDomainsAllRejected(t *testing.T) {
-	svc := tools.NewService(nil, &mockFetcher{}, nil, nil, nil)
+	svc := tools.NewService(nil, &mockFetcher{}, nil, nil)
 	handler := newFetchHandler(svc, &config.Config{}, nil)
 
 	_, result, err := handler(context.Background(), &mcp.CallToolRequest{}, FetchArgs{
@@ -582,7 +582,7 @@ func TestFetchHandler_ExcludedDomains(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			fetcher := &mockFetcher{}
-			svc := tools.NewService(nil, fetcher, nil, nil, nil)
+			svc := tools.NewService(nil, fetcher, nil, nil)
 			handler := newFetchHandler(svc, &config.Config{}, nil)
 
 			_, result, err := handler(context.Background(), &mcp.CallToolRequest{}, tc.args)
@@ -681,7 +681,7 @@ func TestSearchHandler_HeaderOverridesEnvDefaults(t *testing.T) {
 			query: {wantRedaction},
 		},
 	}
-	svc := tools.NewService(searcher, nil, nil, redactor, nil)
+	svc := tools.NewService(searcher, nil, nil, redactor)
 
 	req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
 	req.Header.Set(headerPIICheck, "true")
@@ -707,7 +707,7 @@ func TestSearchHandler_AbsentHeadersFallBackToEnv(t *testing.T) {
 	searcher := &mockSearchProvider{results: []search.Result{{Title: "r", URL: "https://example.com/r", Content: "ok"}}}
 	svc := tools.NewService(searcher, nil, &mockSafeguard{
 		blocked: map[string]string{"john@example.com": "email detected"},
-	}, nil, nil)
+	}, nil)
 
 	req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
 
@@ -740,7 +740,7 @@ func TestFetchHandler_PreservesPerURLResultsInOrder(t *testing.T) {
 			{URL: "https://example.com/b", Status: fetch.FetchStatusFailed, Error: "blocked"},
 			{URL: "https://example.com/c", Status: fetch.FetchStatusCompleted, Content: "# C"},
 		},
-	}, nil, nil, nil)
+	}, nil, nil)
 	handler := newFetchHandler(svc, &config.Config{}, nil)
 
 	_, result, err := handler(context.Background(), &mcp.CallToolRequest{}, FetchArgs{
@@ -771,7 +771,7 @@ func TestMCPServer_ToolDiscovery(t *testing.T) {
 
 	searcher := &mockSearchProvider{results: []search.Result{{Title: "Test"}}}
 	cfg := &config.Config{}
-	svc := tools.NewService(searcher, fetch.NewFetcher("test"), nil, nil, nil)
+	svc := tools.NewService(searcher, fetch.NewFetcher("test"), nil, nil)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "search",
@@ -833,7 +833,7 @@ func TestMCPServer_SearchToolCall(t *testing.T) {
 		},
 	}
 	cfg := &config.Config{}
-	svc := tools.NewService(searcher, nil, nil, nil, nil)
+	svc := tools.NewService(searcher, nil, nil, nil)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "search",
@@ -940,7 +940,7 @@ func TestMCPHTTP_PIIRedactionMetadata(t *testing.T) {
 			if tc.unconfigured {
 				configured = nil
 			}
-			svc := tools.NewService(searcher, nil, nil, configured, nil)
+			svc := tools.NewService(searcher, nil, nil, configured)
 			handler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 				return NewMCPServer(svc, &config.Config{EnablePIICheck: tc.fallback}, config.ToolDescriptions{}, nil, "test", r)
 			}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
@@ -1040,7 +1040,7 @@ func TestMCPHTTP_FetchAppliesExcludedDomains(t *testing.T) {
 	const excludedURL = "https://docs.example.com/page"
 	const fetchedURL = "https://example.org/page"
 	fetcher := &mockFetcher{}
-	svc := tools.NewService(nil, fetcher, nil, nil, nil)
+	svc := tools.NewService(nil, fetcher, nil, nil)
 	handler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		return NewMCPServer(svc, &config.Config{}, config.ToolDescriptions{}, nil, "test", r)
 	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})

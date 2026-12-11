@@ -3,10 +3,12 @@ package config
 import (
 	"os"
 	"testing"
+
+	"github.com/tinfoilsh/confidential-websearch/internal/safeguard"
 )
 
 func TestLoad_Defaults(t *testing.T) {
-	envVars := []string{"EXA_API_KEY", "CLOUDFLARE_API_TOKEN", "LISTEN_ADDR", "SAFEGUARD_MODEL", "ENABLE_PII_CHECK", "ENABLE_FETCH_INJECTION_CHECK", "ENABLE_SEARCH_INJECTION_CHECK", "CONTROL_PLANE_URL", "USAGE_REPORTER_ID", "USAGE_REPORTER_SECRET", "USAGE_CONTEXT_SECRET"}
+	envVars := []string{"EXA_API_KEY", "LISTEN_ADDR", "SAFEGUARD_MODEL", "ENABLE_PII_CHECK", "ENABLE_FETCH_INJECTION_CHECK", "ENABLE_SEARCH_INJECTION_CHECK", "CONTROL_PLANE_URL", "USAGE_REPORTER_ID", "USAGE_REPORTER_SECRET", "USAGE_CONTEXT_SECRET"}
 	originalValues := make(map[string]string)
 	for _, key := range envVars {
 		originalValues[key] = os.Getenv(key)
@@ -25,8 +27,8 @@ func TestLoad_Defaults(t *testing.T) {
 	if cfg.ListenAddr != ":8089" {
 		t.Errorf("ListenAddr: expected ':8089', got '%s'", cfg.ListenAddr)
 	}
-	if cfg.SafeguardModel != "gpt-oss-safeguard-120b" {
-		t.Errorf("SafeguardModel: expected 'gpt-oss-safeguard-120b', got '%s'", cfg.SafeguardModel)
+	if cfg.SafeguardModel != safeguard.DefaultModel {
+		t.Errorf("SafeguardModel: expected %q, got %q", safeguard.DefaultModel, cfg.SafeguardModel)
 	}
 	if !cfg.EnablePIICheck {
 		t.Error("EnablePIICheck: expected true by default")
