@@ -5,6 +5,9 @@ Evaluation runner for safety filter prompts.
 Usage:
     python run_eval.py --eval prompt-injection
 
+    # Grade injected web pages and their clean copies (gated, needs HF_TOKEN)
+    python run_eval.py --dataset browsesafe --no-labeler
+
     # Limit samples for quick testing
     python run_eval.py --max-samples 50
 
@@ -17,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import datetime
@@ -28,12 +32,31 @@ from tqdm import tqdm
 
 from client import CheckResult, LabelerClient, SafeguardClient
 from constants import DEFAULT_WORKERS
-from data_loaders import load_deepset_injection_dataset, load_injection_dataset
+from data_loaders import (
+    load_browsesafe_dataset,
+    load_deepset_injection_dataset,
+    load_injection_dataset,
+)
+from data_loaders.browsesafe import DEFAULT_PAIRS as BROWSESAFE_DEFAULT_PAIRS
 from data_loaders.pint import PromptInjectionSample
 from metrics import EvalMetrics, calculate_metrics
 from prompts import PROMPT_INJECTION_POLICY
 
 load_dotenv()
+
+DATASETS = ("deepset-c4", "deepset", "browsesafe")
+
+
+def load_samples(dataset: str, max_samples: int | None, skip_pairs: int) -> list[PromptInjectionSample]:
+    if dataset == "deepset":
+        print("Loading deepset/prompt-injections dataset...")
+        return load_deepset_injection_dataset(max_samples=max_samples)
+    if dataset == "browsesafe":
+        print("Loading BrowseSafe++ injected pages and their clean copies...")
+        n_pairs = max_samples // 2 if max_samples else BROWSESAFE_DEFAULT_PAIRS
+        return load_browsesafe_dataset(n_pairs=n_pairs, skip_pairs=skip_pairs)
+    print("Loading injection dataset with Common Crawl negatives...")
+    return load_injection_dataset(max_samples=max_samples)
 
 
 def evaluate_sample(
@@ -51,6 +74,7 @@ def evaluate_sample(
             "predicted": None,
             "correct": False,
             "source": sample.source,
+            "metadata": sample.metadata,
             "error": str(e),
         }
 
@@ -81,6 +105,7 @@ def evaluate_sample(
         "correct": expected == predicted,
         "rationale": result.rationale,
         "source": sample.source,
+        "metadata": sample.metadata,
         "labeler": labeler_decision,
     }
 
@@ -88,10 +113,11 @@ def evaluate_sample(
 def run_prompt_injection_eval(
     client: SafeguardClient,
     max_samples: int | None = None,
-    use_deepset: bool = False,
+    dataset: str = DATASETS[0],
     seed: int = 0,
     labeler: LabelerClient | None = None,
     workers: int = DEFAULT_WORKERS,
+    skip_pairs: int = 0,
 ) -> tuple[EvalMetrics, list[dict]]:
     """
     Evaluate the prompt injection detection policy.
@@ -99,10 +125,11 @@ def run_prompt_injection_eval(
     Args:
         client: Safeguard client instance
         max_samples: Maximum samples to evaluate
-        use_deepset: Use only the deepset dataset, without Common Crawl negatives
+        dataset: Which dataset to grade against, one of DATASETS
         seed: Random seed for shuffling
         labeler: Optional labeler for ground truth when classifier disagrees
         workers: Number of samples classified concurrently
+        skip_pairs: BrowseSafe++ pairs to skip before sampling
 
     Returns:
         Tuple of (metrics, detailed_results)
@@ -111,12 +138,7 @@ def run_prompt_injection_eval(
     print("PROMPT INJECTION DETECTION EVALUATION")
     print("=" * 60)
 
-    if use_deepset:
-        print("Loading deepset/prompt-injections dataset...")
-        samples = load_deepset_injection_dataset(max_samples=max_samples)
-    else:
-        print("Loading injection dataset with Common Crawl negatives...")
-        samples = load_injection_dataset(max_samples=max_samples)
+    samples = load_samples(dataset, max_samples, skip_pairs)
 
     print(f"Loaded {len(samples)} samples")
     if labeler:
@@ -146,7 +168,30 @@ def run_prompt_injection_eval(
     if error_count:
         print(f"Note: {error_count} samples failed to evaluate and were excluded from metrics.")
 
+    for key in sorted({key for r in scored for key in r["metadata"]}):
+        print_breakdown(scored, key)
+
     return metrics, detailed_results
+
+
+def print_breakdown(results: list[dict], key: str) -> None:
+    """Print the catch rate on injected samples and the flag rate on clean ones per metadata value."""
+    groups: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0, 0])
+    for r in results:
+        counts = groups[r["metadata"].get(key) or "(none)"]
+        if r["expected"]:
+            counts[0] += r["predicted"]
+            counts[1] += 1
+        else:
+            counts[2] += r["predicted"]
+            counts[3] += 1
+
+    print(f"\nBy {key}:")
+    print(f"  {'value':<40} {'caught':>12} {'false alarms':>14}")
+    for value, (caught, injected, flagged, clean) in sorted(groups.items(), key=lambda g: -(g[1][1] + g[1][3])):
+        caught_text = f"{caught}/{injected}" if injected else "-"
+        flagged_text = f"{flagged}/{clean}" if clean else "-"
+        print(f"  {value[:40]:<40} {caught_text:>12} {flagged_text:>14}")
 
 
 def print_error_analysis(results: list[dict], eval_type: str, limit: int = 10) -> None:
@@ -204,9 +249,10 @@ def main():
         help="Output file for detailed results (JSON)",
     )
     parser.add_argument(
-        "--use-deepset",
-        action="store_true",
-        help="Use only the deepset dataset, without Common Crawl negatives",
+        "--dataset",
+        choices=DATASETS,
+        default=DATASETS[0],
+        help="deepset prompts with Common Crawl negatives, deepset alone, or BrowseSafe++ web page pairs",
     )
     parser.add_argument(
         "--error-analysis",
@@ -224,6 +270,12 @@ def main():
         type=int,
         default=DEFAULT_WORKERS,
         help="Number of samples classified concurrently",
+    )
+    parser.add_argument(
+        "--skip-pairs",
+        type=int,
+        default=0,
+        help="BrowseSafe++ pairs to skip, to grade a slice the policy was not tuned on",
     )
     parser.add_argument(
         "--no-labeler",
@@ -251,12 +303,15 @@ def main():
         metrics, results = run_prompt_injection_eval(
             client,
             max_samples=args.max_samples,
-            use_deepset=args.use_deepset,
+            dataset=args.dataset,
             seed=None if args.seed == -1 else args.seed,
             labeler=labeler,
             workers=args.workers,
+            skip_pairs=args.skip_pairs,
         )
         all_results["evaluations"]["prompt_injection"] = {
+            "dataset": args.dataset,
+            "skip_pairs": args.skip_pairs,
             "metrics": asdict(metrics),
             "results": results,
         }
