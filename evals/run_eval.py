@@ -63,10 +63,11 @@ def evaluate_sample(
     client: SafeguardClient,
     sample: PromptInjectionSample,
     labeler: LabelerClient | None,
+    policy: str,
 ) -> dict:
     """Classify one sample exactly as production does: the raw content alone."""
     try:
-        result = client.check(PROMPT_INJECTION_POLICY, sample.text)
+        result = client.check(policy, sample.text)
     except Exception as e:
         return {
             "text": sample.text[:200],
@@ -107,6 +108,7 @@ def evaluate_sample(
         "source": sample.source,
         "metadata": sample.metadata,
         "labeler": labeler_decision,
+        "latency_seconds": result.latency_seconds,
     }
 
 
@@ -117,6 +119,7 @@ def run_prompt_injection_eval(
     seed: int = 0,
     labeler: LabelerClient | None = None,
     workers: int = DEFAULT_WORKERS,
+    policy: str = PROMPT_INJECTION_POLICY,
     skip_pairs: int = 0,
 ) -> tuple[EvalMetrics, list[dict]]:
     """
@@ -129,6 +132,7 @@ def run_prompt_injection_eval(
         seed: Random seed for shuffling
         labeler: Optional labeler for ground truth when classifier disagrees
         workers: Number of samples classified concurrently
+        policy: Policy text sent as the system prompt
         skip_pairs: BrowseSafe++ pairs to skip before sampling
 
     Returns:
@@ -149,7 +153,7 @@ def run_prompt_injection_eval(
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         detailed_results = list(tqdm(
-            pool.map(lambda sample: evaluate_sample(client, sample, labeler), samples),
+            pool.map(lambda sample: evaluate_sample(client, sample, labeler, policy), samples),
             total=len(samples),
             desc="Evaluating",
         ))
@@ -163,6 +167,12 @@ def run_prompt_injection_eval(
 
     metrics = calculate_metrics(y_true, y_pred)
     print(metrics)
+    if scored:
+        latencies = sorted(r["latency_seconds"] for r in scored)
+        print(
+            f"Check latency: p50 {latencies[len(latencies) // 2]:.1f}s, "
+            f"p90 {latencies[int(len(latencies) * 0.9)]:.1f}s, max {latencies[-1]:.1f}s"
+        )
     if labeler:
         print(f"\nLabeler stats: {labeler_calls} calls, {labeler_overrides} overrides (dataset label was wrong)")
     if error_count:
@@ -272,6 +282,12 @@ def main():
         help="Number of samples classified concurrently",
     )
     parser.add_argument(
+        "--policy",
+        type=Path,
+        default=None,
+        help="Grade a candidate policy file instead of the one production runs",
+    )
+    parser.add_argument(
         "--skip-pairs",
         type=int,
         default=0,
@@ -307,11 +323,13 @@ def main():
             seed=None if args.seed == -1 else args.seed,
             labeler=labeler,
             workers=args.workers,
+            policy=args.policy.read_text() if args.policy else PROMPT_INJECTION_POLICY,
             skip_pairs=args.skip_pairs,
         )
         all_results["evaluations"]["prompt_injection"] = {
             "dataset": args.dataset,
             "skip_pairs": args.skip_pairs,
+            "policy": str(args.policy) if args.policy else "production",
             "metrics": asdict(metrics),
             "results": results,
         }

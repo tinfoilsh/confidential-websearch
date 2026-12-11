@@ -43,6 +43,7 @@ class CheckResult:
 
     violation: bool
     rationale: str
+    latency_seconds: float
 
 
 class SafeguardClient:
@@ -128,6 +129,7 @@ class SafeguardClient:
         return CheckResult(
             violation=result["violation"],
             rationale=result["rationale"],
+            latency_seconds=response.elapsed.total_seconds(),
         )
 
     def _post_with_retries(self, payload: dict) -> httpx.Response:
