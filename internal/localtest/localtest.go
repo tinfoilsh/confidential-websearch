@@ -28,8 +28,8 @@ type localTestSafeguard struct{}
 func (localTestSafeguard) Check(_ context.Context, content string) (*safeguard.CheckResult, error) {
 	if strings.Contains(strings.ToLower(content), localTestBlockedTrigger) {
 		return &safeguard.CheckResult{
-			Violation: true,
-			Rationale: "local-test fixture: matched trigger phrase",
+			Violation:   true,
+			Probability: 1,
 		}, nil
 	}
 	return &safeguard.CheckResult{Violation: false}, nil

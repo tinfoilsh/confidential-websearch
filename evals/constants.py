@@ -5,10 +5,14 @@ TINFOIL_BASE_URL = "https://inference.tinfoil.sh"
 
 # Safeguard model configuration
 SAFEGUARD_BASE_URL = TINFOIL_BASE_URL
-SAFEGUARD_MODEL = "gpt-oss-safeguard-120b"
+SAFEGUARD_MODEL = "decision-large"
+
+# Probability at or above which content is flagged, matching
+# InjectionThreshold in internal/safeguard/prompt_injection.go
+INJECTION_THRESHOLD = 0.77
 
 # Per-check timeout, matching safeguardRequestTimeout in internal/safeguard/parallel.go
-SAFEGUARD_TIMEOUT_SECONDS = 300.0
+SAFEGUARD_TIMEOUT_SECONDS = 60.0
 
 # Retries for rate-limited or briefly unavailable safeguard calls
 SAFEGUARD_MAX_RETRIES = 6

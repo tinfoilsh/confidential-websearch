@@ -3,6 +3,8 @@ package config
 import (
 	"os"
 	"strconv"
+
+	"github.com/tinfoilsh/confidential-websearch/internal/safeguard"
 )
 
 // Config holds the server configuration
@@ -34,7 +36,7 @@ func Load() *Config {
 		UsageReporterSecret:        os.Getenv("USAGE_REPORTER_SECRET"),
 		UsageContextSecret:         os.Getenv("USAGE_CONTEXT_SECRET"),
 		ListenAddr:                 getEnv("LISTEN_ADDR", ":8089"),
-		SafeguardModel:             getEnv("SAFEGUARD_MODEL", "gpt-oss-safeguard-120b"),
+		SafeguardModel:             getEnv("SAFEGUARD_MODEL", safeguard.DefaultModel),
 		PIIEnclave:                 getEnv("PII_ENCLAVE", ""),
 		PIIRepo:                    getEnv("PII_REPO", "tinfoilsh/confidential-pii-cpu"),
 		EnablePIICheck:             getEnvBool("ENABLE_PII_CHECK", true),

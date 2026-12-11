@@ -52,8 +52,8 @@ type mockSafeguard struct {
 }
 
 func (m *mockSafeguard) Check(ctx context.Context, content string) (*safeguard.CheckResult, error) {
-	if reason, ok := m.blocked[content]; ok {
-		return &safeguard.CheckResult{Violation: true, Rationale: reason}, nil
+	if _, ok := m.blocked[content]; ok {
+		return &safeguard.CheckResult{Violation: true, Probability: 1}, nil
 	}
 	return &safeguard.CheckResult{}, nil
 }

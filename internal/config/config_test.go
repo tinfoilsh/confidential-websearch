@@ -3,6 +3,8 @@ package config
 import (
 	"os"
 	"testing"
+
+	"github.com/tinfoilsh/confidential-websearch/internal/safeguard"
 )
 
 func TestLoad_Defaults(t *testing.T) {
@@ -25,8 +27,8 @@ func TestLoad_Defaults(t *testing.T) {
 	if cfg.ListenAddr != ":8089" {
 		t.Errorf("ListenAddr: expected ':8089', got '%s'", cfg.ListenAddr)
 	}
-	if cfg.SafeguardModel != "gpt-oss-safeguard-120b" {
-		t.Errorf("SafeguardModel: expected 'gpt-oss-safeguard-120b', got '%s'", cfg.SafeguardModel)
+	if cfg.SafeguardModel != safeguard.DefaultModel {
+		t.Errorf("SafeguardModel: expected %q, got %q", safeguard.DefaultModel, cfg.SafeguardModel)
 	}
 	if !cfg.EnablePIICheck {
 		t.Error("EnablePIICheck: expected true by default")

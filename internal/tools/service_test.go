@@ -62,8 +62,8 @@ func (s *stubSafeguard) Check(_ context.Context, content string) (*safeguard.Che
 	if s.err != nil {
 		return nil, s.err
 	}
-	if reason, ok := s.blocked[content]; ok {
-		return &safeguard.CheckResult{Violation: true, Rationale: reason}, nil
+	if _, ok := s.blocked[content]; ok {
+		return &safeguard.CheckResult{Violation: true, Probability: 1}, nil
 	}
 	return &safeguard.CheckResult{}, nil
 }
@@ -411,8 +411,8 @@ func (r *recordingSafeguard) Check(_ context.Context, content string) (*safeguar
 	r.mu.Lock()
 	r.checked = append(r.checked, content)
 	r.mu.Unlock()
-	if reason, ok := r.blocked[content]; ok {
-		return &safeguard.CheckResult{Violation: true, Rationale: reason}, nil
+	if _, ok := r.blocked[content]; ok {
+		return &safeguard.CheckResult{Violation: true, Probability: 1}, nil
 	}
 	return &safeguard.CheckResult{}, nil
 }

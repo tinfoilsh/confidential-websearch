@@ -8,7 +8,7 @@ containers:
     restart: always
     networks: [web]
     env:
-      - SAFEGUARD_MODEL: "gpt-oss-safeguard-120b"
+      - SAFEGUARD_MODEL: "decision-large"
       - PII_ENCLAVE: "pii-filter.tinfoil.sh"
       - PII_REPO: "tinfoilsh/confidential-pii-cpu"
       - CONTROL_PLANE_URL: "https://api.tinfoil.sh"

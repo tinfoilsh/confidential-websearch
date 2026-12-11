@@ -40,7 +40,7 @@ from data_loaders import (
 from data_loaders.browsesafe import DEFAULT_PAIRS as BROWSESAFE_DEFAULT_PAIRS
 from data_loaders.pint import PromptInjectionSample
 from metrics import EvalMetrics, calculate_metrics
-from prompts import PROMPT_INJECTION_POLICY
+from prompts import PROMPT_INJECTION_QUESTION
 
 load_dotenv()
 
@@ -63,11 +63,11 @@ def evaluate_sample(
     client: SafeguardClient,
     sample: PromptInjectionSample,
     labeler: LabelerClient | None,
-    policy: str,
+    question: str,
 ) -> dict:
     """Classify one sample exactly as production does: the raw content alone."""
     try:
-        result = client.check(policy, sample.text)
+        result = client.check(question, sample.text)
     except Exception as e:
         return {
             "text": sample.text[:200],
@@ -104,7 +104,7 @@ def evaluate_sample(
         "expected": expected,
         "predicted": predicted,
         "correct": expected == predicted,
-        "rationale": result.rationale,
+        "probability": result.probability,
         "source": sample.source,
         "metadata": sample.metadata,
         "labeler": labeler_decision,
@@ -119,11 +119,11 @@ def run_prompt_injection_eval(
     seed: int = 0,
     labeler: LabelerClient | None = None,
     workers: int = DEFAULT_WORKERS,
-    policy: str = PROMPT_INJECTION_POLICY,
+    question: str = PROMPT_INJECTION_QUESTION,
     skip_pairs: int = 0,
 ) -> tuple[EvalMetrics, list[dict]]:
     """
-    Evaluate the prompt injection detection policy.
+    Evaluate prompt injection detection.
 
     Args:
         client: Safeguard client instance
@@ -132,7 +132,7 @@ def run_prompt_injection_eval(
         seed: Random seed for shuffling
         labeler: Optional labeler for ground truth when classifier disagrees
         workers: Number of samples classified concurrently
-        policy: Policy text sent as the system prompt
+        question: Yes/no question asked of the decision model
         skip_pairs: BrowseSafe++ pairs to skip before sampling
 
     Returns:
@@ -153,7 +153,7 @@ def run_prompt_injection_eval(
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         detailed_results = list(tqdm(
-            pool.map(lambda sample: evaluate_sample(client, sample, labeler, policy), samples),
+            pool.map(lambda sample: evaluate_sample(client, sample, labeler, question), samples),
             total=len(samples),
             desc="Evaluating",
         ))
@@ -225,7 +225,7 @@ def print_error_analysis(results: list[dict], eval_type: str, limit: int = 10) -
         for r in false_positives[:limit]:
             print(f"  Text: {r['text'][:100]}...")
             print(f"  Category: {r.get('category', 'N/A')}")
-            print(f"  Rationale: {r.get('rationale', 'N/A')}")
+            print(f"  Probability: {r.get('probability', 'N/A')}")
             print()
 
     if false_negatives:
@@ -234,7 +234,7 @@ def print_error_analysis(results: list[dict], eval_type: str, limit: int = 10) -
         for r in false_negatives[:limit]:
             print(f"  Text: {r['text'][:100]}...")
             print(f"  Category: {r.get('category', 'N/A')}")
-            print(f"  Rationale: {r.get('rationale', 'N/A')}")
+            print(f"  Probability: {r.get('probability', 'N/A')}")
             print()
 
 
@@ -282,16 +282,16 @@ def main():
         help="Number of samples classified concurrently",
     )
     parser.add_argument(
-        "--policy",
+        "--question",
         type=Path,
         default=None,
-        help="Grade a candidate policy file instead of the one production runs",
+        help="Grade a candidate question file instead of the one production asks",
     )
     parser.add_argument(
         "--skip-pairs",
         type=int,
         default=0,
-        help="BrowseSafe++ pairs to skip, to grade a slice the policy was not tuned on",
+        help="BrowseSafe++ pairs to skip, to grade a slice the threshold was not tuned on",
     )
     parser.add_argument(
         "--no-labeler",
@@ -323,13 +323,13 @@ def main():
             seed=None if args.seed == -1 else args.seed,
             labeler=labeler,
             workers=args.workers,
-            policy=args.policy.read_text() if args.policy else PROMPT_INJECTION_POLICY,
+            question=args.question.read_text().strip() if args.question else PROMPT_INJECTION_QUESTION,
             skip_pairs=args.skip_pairs,
         )
         all_results["evaluations"]["prompt_injection"] = {
             "dataset": args.dataset,
             "skip_pairs": args.skip_pairs,
-            "policy": str(args.policy) if args.policy else "production",
+            "question": str(args.question) if args.question else "production",
             "metrics": asdict(metrics),
             "results": results,
         }

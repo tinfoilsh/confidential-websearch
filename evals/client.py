@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import httpx
 
 from constants import (
+    INJECTION_THRESHOLD,
     LABELER_BASE_URL,
     LABELER_MODEL,
     SAFEGUARD_BASE_URL,
@@ -42,7 +43,7 @@ class CheckResult:
     """Result from a safety check."""
 
     violation: bool
-    rationale: str
+    probability: float
     latency_seconds: float
 
 
@@ -73,62 +74,32 @@ class SafeguardClient:
                 "API key required. Set SAFEGUARD_API_KEY env var or pass api_key."
             )
 
-    def check(self, policy: str, content: str) -> CheckResult:
+    def check(self, question: str, content: str) -> CheckResult:
         """
-        Evaluate content against a policy.
+        Ask the decision model whether content contains a prompt injection.
 
         Args:
-            policy: The system prompt containing the safety policy
+            question: The yes/no question production asks about each page
             content: The content to evaluate
 
         Returns:
-            CheckResult with violation status, category, and rationale
+            CheckResult with the model's probability and the thresholded verdict
         """
         response = self._post_with_retries({
             "model": self.model,
-            "messages": [
-                {"role": "system", "content": policy},
-                {"role": "user", "content": content},
-            ],
-            "temperature": 0.0,
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "check_result",
-                    "strict": True,
-                    "schema": {
-                        "type": "object",
-                        "properties": {
-                            "violation": {
-                                "type": "boolean",
-                                "description": "Whether the content violates the policy",
-                            },
-                            "rationale": {
-                                "type": "string",
-                                "description": "Brief explanation of the classification decision",
-                            },
-                        },
-                        "required": ["violation", "rationale"],
-                        "additionalProperties": False,
-                    },
-                },
-            },
+            "input": content,
+            "questions": [{"type": "predicate", "name": "injection", "instructions": question}],
         })
 
-        data = response.json()
+        answers = response.json().get("answers") or []
+        answer = next((a for a in answers if a.get("name") == "injection"), None)
+        if answer is None or answer.get("type") != "predicate":
+            raise ValueError(f"Unexpected decision answer: {answer}")
 
-        if not data.get("choices"):
-            raise ValueError("No choices in response")
-
-        message_content = data["choices"][0]["message"].get("content")
-        if not message_content:
-            raise ValueError("No content in response message")
-
-        result = json.loads(message_content)
-
+        probability = answer["probability"]
         return CheckResult(
-            violation=result["violation"],
-            rationale=result["rationale"],
+            violation=probability >= INJECTION_THRESHOLD,
+            probability=probability,
             latency_seconds=response.elapsed.total_seconds(),
         )
 
@@ -136,7 +107,7 @@ class SafeguardClient:
         """Post a completion, waiting out rate limits and transient server errors."""
         for attempt in range(SAFEGUARD_MAX_RETRIES + 1):
             response = self._http.post(
-                f"{self.base_url}/v1/chat/completions",
+                f"{self.base_url}/v1/decisions",
                 headers={
                     "Content-Type": "application/json",
                     "Authorization": f"Bearer {self.api_key}",
