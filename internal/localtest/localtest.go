@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tinfoilsh/confidential-websearch/internal/domainrank"
 	"github.com/tinfoilsh/confidential-websearch/internal/fetch"
 	"github.com/tinfoilsh/confidential-websearch/internal/safeguard"
 	"github.com/tinfoilsh/confidential-websearch/internal/search"
@@ -105,7 +104,7 @@ func NewService(piiRedactor safeguard.PIIRedactor) (*tools.Service, *CallRecorde
 	recorder := NewCallRecorder()
 	searcher := localTestSearcher{recorder: recorder}
 	fetcher := localTestFetcher{recorder: recorder}
-	return tools.NewService(searcher, fetcher, localTestSafeguard{}, piiRedactor, domainrank.NopRanker{}), recorder
+	return tools.NewService(searcher, fetcher, localTestSafeguard{}, piiRedactor), recorder
 }
 
 type localTestSearcher struct {

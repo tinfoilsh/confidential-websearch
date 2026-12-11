@@ -58,7 +58,7 @@ func TestMCPPreservesEndpointBillingOnSearchFailure(t *testing.T) {
 			if tc.providerFails {
 				searcher.err = errors.New("private provider details")
 			}
-			svc := tools.NewService(searcher, nil, nil, filter, nil)
+			svc := tools.NewService(searcher, nil, nil, filter)
 			handler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 				return NewMCPServer(svc, &config.Config{EnablePIICheck: !tc.disabled}, config.ToolDescriptions{}, nil, "test", r)
 			}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
@@ -124,7 +124,7 @@ func TestSearchNestsPrivacyFilterUnderInboundUsageContext(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			count := 1
 			filter := &receiptRedactor{result: safeguard.PIIRedactionResult{Text: "clean query", BillableRequests: &count}}
-			svc := tools.NewService(&mockSearchProvider{}, nil, nil, filter, nil)
+			svc := tools.NewService(&mockSearchProvider{}, nil, nil, filter)
 			handler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 				return NewMCPServer(svc, &config.Config{EnablePIICheck: true}, config.ToolDescriptions{}, reporter, "test", r)
 			}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})

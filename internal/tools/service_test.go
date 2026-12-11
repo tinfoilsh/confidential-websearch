@@ -80,10 +80,8 @@ func (s *stubPIIRedactor) Redact(_ context.Context, _ string, _ string, _ http.H
 	return safeguard.PIIRedactionResult{Text: s.redacted, Redactions: s.redactions}, s.err
 }
 
-func ptrBool(v bool) *bool { return &v }
-
 func TestSearch_RequiresQuery(t *testing.T) {
-	service := NewService(&stubSearcher{}, nil, nil, nil, nil)
+	service := NewService(&stubSearcher{}, nil, nil, nil)
 	_, err := service.Search(context.Background(), "", Options{})
 	if err == nil {
 		t.Fatal("expected error for empty query")
@@ -94,7 +92,7 @@ func TestSearch_ReturnsResults(t *testing.T) {
 	searcher := &stubSearcher{
 		results: []search.Result{{Title: "One", URL: "https://example.com/1"}},
 	}
-	service := NewService(searcher, nil, nil, nil, nil)
+	service := NewService(searcher, nil, nil, nil)
 
 	outcome, err := service.Search(context.Background(), "golang", Options{MaxResults: 3})
 	if err != nil {
@@ -110,7 +108,7 @@ func TestSearch_ReturnsResults(t *testing.T) {
 
 func TestSearch_DefaultMaxResults(t *testing.T) {
 	searcher := &stubSearcher{}
-	service := NewService(searcher, nil, nil, nil, nil)
+	service := NewService(searcher, nil, nil, nil)
 
 	if _, err := service.Search(context.Background(), "golang", Options{}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -123,7 +121,7 @@ func TestSearch_DefaultMaxResults(t *testing.T) {
 func TestSearch_CapsMaxResults(t *testing.T) {
 	results := make([]search.Result, MaxSearchResults+5)
 	searcher := &stubSearcher{results: results}
-	service := NewService(searcher, nil, nil, nil, nil)
+	service := NewService(searcher, nil, nil, nil)
 
 	outcome, err := service.Search(context.Background(), "golang", Options{MaxResults: MaxSearchResults + 5})
 	if err != nil {
@@ -143,7 +141,7 @@ func TestSearch_PIIRedactsQuery(t *testing.T) {
 		redacted:   "hiking trails",
 		redactions: []safeguard.PIIRedaction{{Type: "private_email", Start: 0, End: 16}},
 	}
-	service := NewService(searcher, nil, nil, redactor, nil)
+	service := NewService(searcher, nil, nil, redactor)
 
 	outcome, err := service.Search(context.Background(), "john@example.com hiking trails", Options{PIICheckEnabled: true})
 	if err != nil {
@@ -166,7 +164,7 @@ func TestSearch_PIIRedactsQuery(t *testing.T) {
 func TestSearch_PIIRedactionFailureStopsSearch(t *testing.T) {
 	searcher := &stubSearcher{}
 	redactor := &stubPIIRedactor{err: errors.New("redaction failed")}
-	service := NewService(searcher, nil, nil, redactor, nil)
+	service := NewService(searcher, nil, nil, redactor)
 
 	_, err := service.Search(context.Background(), "query", Options{PIICheckEnabled: true})
 	if err == nil {
@@ -196,7 +194,7 @@ func TestSearch_PIICheckState(t *testing.T) {
 			if tc.configured {
 				configured = redactor
 			}
-			service := NewService(searcher, nil, nil, configured, nil)
+			service := NewService(searcher, nil, nil, configured)
 			got, err := service.Search(context.Background(), query, Options{PIICheckEnabled: tc.enabled})
 			if err != nil {
 				t.Fatal(err)
@@ -224,7 +222,7 @@ func TestSearch_PIIOnlyQuerySkipsProvider(t *testing.T) {
 		redacted:   "",
 		redactions: []safeguard.PIIRedaction{{Type: "private_email", Start: 0, End: 16}},
 	}
-	service := NewService(searcher, nil, nil, redactor, nil)
+	service := NewService(searcher, nil, nil, redactor)
 
 	outcome, err := service.Search(context.Background(), "john@example.com", Options{PIICheckEnabled: true})
 	if err != nil {
@@ -266,9 +264,8 @@ func TestInjectionSafeguardErrorsDoNotReachLogs(t *testing.T) {
 		fetcher,
 		&stubSafeguard{err: errors.New(providerDetail)},
 		nil,
-		nil,
 	)
-	options := Options{InjectionCheckEnabled: ptrBool(true)}
+	options := Options{InjectionCheckEnabled: true}
 
 	_, err := service.Search(context.Background(), "query", options)
 	if err != nil {
@@ -298,9 +295,9 @@ func TestSearch_InjectionCheckFiltersResults(t *testing.T) {
 		},
 	}
 	sg := &stubSafeguard{blocked: map[string]string{"bad instructions": "injection"}}
-	service := NewService(searcher, nil, sg, nil, nil)
+	service := NewService(searcher, nil, sg, nil)
 
-	outcome, err := service.Search(context.Background(), "topic", Options{InjectionCheckEnabled: ptrBool(true)})
+	outcome, err := service.Search(context.Background(), "topic", Options{InjectionCheckEnabled: true})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -313,7 +310,7 @@ func TestSearch_InjectionCheckFiltersResults(t *testing.T) {
 }
 
 func TestSearch_UpstreamErrorPropagates(t *testing.T) {
-	service := NewService(&stubSearcher{err: errors.New("boom")}, nil, nil, nil, nil)
+	service := NewService(&stubSearcher{err: errors.New("boom")}, nil, nil, nil)
 	if _, err := service.Search(context.Background(), "topic", Options{}); err == nil {
 		t.Fatal("expected upstream error to propagate")
 	}
@@ -326,7 +323,7 @@ func TestFetchDetailed_PreservesURLOrder(t *testing.T) {
 			{URL: "https://example.com/b", Status: fetch.FetchStatusFailed, Error: "blocked"},
 		},
 	}
-	service := NewService(nil, fetcher, nil, nil, nil)
+	service := NewService(nil, fetcher, nil, nil)
 
 	results := service.FetchDetailed(context.Background(), []string{
 		"https://example.com/a",
@@ -349,12 +346,12 @@ func TestFetchDetailed_InjectionCheckMarksFailure(t *testing.T) {
 		},
 	}
 	sg := &stubSafeguard{blocked: map[string]string{"bad instructions": "injection"}}
-	service := NewService(nil, fetcher, sg, nil, nil)
+	service := NewService(nil, fetcher, sg, nil)
 
 	results := service.FetchDetailed(context.Background(), []string{
 		"https://example.com/a",
 		"https://example.com/b",
-	}, Options{InjectionCheckEnabled: ptrBool(true)})
+	}, Options{InjectionCheckEnabled: true})
 
 	if results[0].Status != fetch.FetchStatusCompleted {
 		t.Fatalf("expected safe page to remain completed, got %+v", results[0])
@@ -371,7 +368,7 @@ func TestFetchDetailed_InjectionCheckMarksFailure(t *testing.T) {
 }
 
 func TestFetch_EmptyURLsReturnsNil(t *testing.T) {
-	service := NewService(nil, &stubFetcher{}, nil, nil, nil)
+	service := NewService(nil, &stubFetcher{}, nil, nil)
 	if pages := service.Fetch(context.Background(), nil, Options{}); pages != nil {
 		t.Fatalf("expected nil pages, got %+v", pages)
 	}
@@ -387,19 +384,13 @@ func TestFetchDetailed_CapsURLs(t *testing.T) {
 		}
 	}
 	fetcher := &stubFetcher{results: results}
-	service := NewService(nil, fetcher, nil, nil, nil)
+	service := NewService(nil, fetcher, nil, nil)
 
 	got := service.FetchDetailed(context.Background(), urls, Options{})
 	if len(got) != MaxFetchURLs {
 		t.Fatalf("expected cap at %d, got %d", MaxFetchURLs, len(got))
 	}
 }
-
-type stubRanker struct {
-	inBucket map[string]bool
-}
-
-func (r stubRanker) InTopBucket(host string) bool { return r.inBucket[host] }
 
 type recordingSafeguard struct {
 	blocked map[string]string
@@ -425,46 +416,6 @@ func (r *recordingSafeguard) snapshot() []string {
 	return out
 }
 
-func TestSearch_DefaultSkipsTopBucketHosts(t *testing.T) {
-	searcher := &stubSearcher{
-		results: []search.Result{
-			{Title: "Top", URL: "https://example.com/safe", Content: "top-content"},
-			{Title: "Tail", URL: "https://obscure.test/safe", Content: "tail-content"},
-		},
-	}
-	sg := &recordingSafeguard{}
-	ranker := stubRanker{inBucket: map[string]bool{"example.com": true}}
-	service := NewService(searcher, nil, sg, nil, ranker)
-
-	if _, err := service.Search(context.Background(), "topic", Options{}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	checked := sg.snapshot()
-	if len(checked) != 1 || checked[0] != "tail-content" {
-		t.Fatalf("expected only tail-content to be checked, got %v", checked)
-	}
-}
-
-func TestSearch_ExplicitOptInChecksAll(t *testing.T) {
-	searcher := &stubSearcher{
-		results: []search.Result{
-			{Title: "Top", URL: "https://example.com/safe", Content: "top-content"},
-			{Title: "Tail", URL: "https://obscure.test/safe", Content: "tail-content"},
-		},
-	}
-	sg := &recordingSafeguard{}
-	ranker := stubRanker{inBucket: map[string]bool{"example.com": true}}
-	service := NewService(searcher, nil, sg, nil, ranker)
-
-	if _, err := service.Search(context.Background(), "topic", Options{InjectionCheckEnabled: ptrBool(true)}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	checked := sg.snapshot()
-	if len(checked) != 2 {
-		t.Fatalf("expected both items to be checked, got %v", checked)
-	}
-}
-
 func TestSearch_ExplicitOptOutChecksNothing(t *testing.T) {
 	searcher := &stubSearcher{
 		results: []search.Result{
@@ -472,63 +423,14 @@ func TestSearch_ExplicitOptOutChecksNothing(t *testing.T) {
 		},
 	}
 	sg := &recordingSafeguard{}
-	service := NewService(searcher, nil, sg, nil, nil)
+	service := NewService(searcher, nil, sg, nil)
 
-	if _, err := service.Search(context.Background(), "topic", Options{InjectionCheckEnabled: ptrBool(false)}); err != nil {
+	if _, err := service.Search(context.Background(), "topic", Options{InjectionCheckEnabled: false}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	checked := sg.snapshot()
 	if len(checked) != 0 {
 		t.Fatalf("expected no safeguard calls, got %v", checked)
-	}
-}
-
-func TestFetchDetailed_DefaultSkipsTopBucketHosts(t *testing.T) {
-	fetcher := &stubFetcher{
-		results: []fetch.URLResult{
-			{URL: "https://example.com/a", Status: fetch.FetchStatusCompleted, Content: "top-content"},
-			{URL: "https://obscure.test/b", Status: fetch.FetchStatusCompleted, Content: "tail-content"},
-		},
-	}
-	sg := &recordingSafeguard{}
-	ranker := stubRanker{inBucket: map[string]bool{"example.com": true}}
-	service := NewService(nil, fetcher, sg, nil, ranker)
-
-	results := service.FetchDetailed(context.Background(), []string{
-		"https://example.com/a",
-		"https://obscure.test/b",
-	}, Options{})
-
-	checked := sg.snapshot()
-	if len(checked) != 1 || checked[0] != "tail-content" {
-		t.Fatalf("expected only tail-content to be checked, got %v", checked)
-	}
-	for _, r := range results {
-		if r.Status != fetch.FetchStatusCompleted {
-			t.Fatalf("expected both pages to remain completed, got %+v", results)
-		}
-	}
-}
-
-func TestFetchDetailed_ExplicitOptInChecksAll(t *testing.T) {
-	fetcher := &stubFetcher{
-		results: []fetch.URLResult{
-			{URL: "https://example.com/a", Status: fetch.FetchStatusCompleted, Content: "top-content"},
-			{URL: "https://obscure.test/b", Status: fetch.FetchStatusCompleted, Content: "tail-content"},
-		},
-	}
-	sg := &recordingSafeguard{}
-	ranker := stubRanker{inBucket: map[string]bool{"example.com": true}}
-	service := NewService(nil, fetcher, sg, nil, ranker)
-
-	service.FetchDetailed(context.Background(), []string{
-		"https://example.com/a",
-		"https://obscure.test/b",
-	}, Options{InjectionCheckEnabled: ptrBool(true)})
-
-	checked := sg.snapshot()
-	if len(checked) != 2 {
-		t.Fatalf("expected both items to be checked, got %v", checked)
 	}
 }
 
@@ -539,9 +441,9 @@ func TestFetchDetailed_ExplicitOptOutChecksNothing(t *testing.T) {
 		},
 	}
 	sg := &recordingSafeguard{blocked: map[string]string{"bad instructions": "injection"}}
-	service := NewService(nil, fetcher, sg, nil, nil)
+	service := NewService(nil, fetcher, sg, nil)
 
-	results := service.FetchDetailed(context.Background(), []string{"https://example.com/a"}, Options{InjectionCheckEnabled: ptrBool(false)})
+	results := service.FetchDetailed(context.Background(), []string{"https://example.com/a"}, Options{InjectionCheckEnabled: false})
 	checked := sg.snapshot()
 	if len(checked) != 0 {
 		t.Fatalf("expected no safeguard calls, got %v", checked)

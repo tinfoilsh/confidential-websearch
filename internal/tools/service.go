@@ -4,11 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 
 	log "github.com/sirupsen/logrus"
-	"github.com/tinfoilsh/confidential-websearch/internal/domainrank"
 	"github.com/tinfoilsh/confidential-websearch/internal/fetch"
 	"github.com/tinfoilsh/confidential-websearch/internal/safeguard"
 	"github.com/tinfoilsh/confidential-websearch/internal/search"
@@ -45,17 +43,13 @@ type SafeguardChecker interface {
 }
 
 type Options struct {
-	MaxResults           int
-	MaxContentCharacters int
-	ContentMode          search.ContentMode
-	PIICheckEnabled      bool
-	PIIAuthorization     string      `json:"-"`
-	PIIUsageContext      http.Header `json:"-"`
-	// InjectionCheckEnabled is the resolved decision for prompt-injection
-	// filtering on this request: nil means "use the operator default and let
-	// the service skip top-bucket domains", a non-nil pointer is an explicit
-	// caller opt-in or opt-out that bypasses the popularity skip.
-	InjectionCheckEnabled *bool
+	MaxResults            int
+	MaxContentCharacters  int
+	ContentMode           search.ContentMode
+	PIICheckEnabled       bool
+	PIIAuthorization      string      `json:"-"`
+	PIIUsageContext       http.Header `json:"-"`
+	InjectionCheckEnabled bool
 	UserLocationCountry   string
 	AllowedDomains        []string
 	ExcludedDomains       []string
@@ -79,19 +73,14 @@ type Service struct {
 	fetcher     URLFetcher
 	safeguard   SafeguardChecker
 	piiRedactor safeguard.PIIRedactor
-	ranker      domainrank.Ranker
 }
 
-func NewService(searcher search.Provider, fetcher URLFetcher, safeguardChecker SafeguardChecker, piiRedactor safeguard.PIIRedactor, ranker domainrank.Ranker) *Service {
-	if ranker == nil {
-		ranker = domainrank.NopRanker{}
-	}
+func NewService(searcher search.Provider, fetcher URLFetcher, safeguardChecker SafeguardChecker, piiRedactor safeguard.PIIRedactor) *Service {
 	return &Service{
 		searcher:    searcher,
 		fetcher:     fetcher,
 		safeguard:   safeguardChecker,
 		piiRedactor: piiRedactor,
-		ranker:      ranker,
 	}
 }
 
@@ -157,9 +146,8 @@ func (s *Service) Search(ctx context.Context, query string, opts Options) (Searc
 		results = results[:maxResults]
 	}
 
-	enabled, explicit := resolveInjectionCheck(opts.InjectionCheckEnabled)
-	if enabled && len(results) > 0 && s.safeguard != nil {
-		results = filterSearchResults(ctx, s.safeguard, s.ranker, explicit, results)
+	if opts.InjectionCheckEnabled && len(results) > 0 && s.safeguard != nil {
+		results = filterSearchResults(ctx, s.safeguard, results)
 	}
 
 	outcome.Results = results
@@ -175,9 +163,8 @@ func (s *Service) Fetch(ctx context.Context, urls []string, opts Options) []fetc
 	}
 
 	pages := s.fetcher.FetchURLs(ctx, urls)
-	enabled, explicit := resolveInjectionCheck(opts.InjectionCheckEnabled)
-	if enabled && len(pages) > 0 && s.safeguard != nil {
-		pages = filterFetchedPages(ctx, s.safeguard, s.ranker, explicit, pages)
+	if opts.InjectionCheckEnabled && len(pages) > 0 && s.safeguard != nil {
+		pages = filterFetchedPages(ctx, s.safeguard, pages)
 	}
 
 	return pages
@@ -223,50 +210,17 @@ func (s *Service) FetchDetailed(ctx context.Context, urls []string, opts Options
 	}
 
 	results := detailedFetcher.FetchURLResults(ctx, urls)
-	enabled, explicit := resolveInjectionCheck(opts.InjectionCheckEnabled)
-	if enabled && len(results) > 0 && s.safeguard != nil {
-		results = filterFetchResults(ctx, s.safeguard, s.ranker, explicit, results)
+	if opts.InjectionCheckEnabled && len(results) > 0 && s.safeguard != nil {
+		results = filterFetchResults(ctx, s.safeguard, results)
 	}
 
 	return results
 }
 
-// resolveInjectionCheck collapses the tri-state Options.InjectionCheckEnabled
-// into (run safeguard, caller was explicit). A nil pointer means the caller
-// did not opt in or out and the operator default applies; an explicit pointer
-// is the caller asking for the safeguard to run on every item or none.
-func resolveInjectionCheck(p *bool) (enabled, explicit bool) {
-	if p == nil {
-		return true, false
-	}
-	return *p, true
-}
-
-// shouldSkipForRanker reports whether this URL should bypass the safeguard
-// because the caller did not explicitly opt in and the host is in the
-// popularity bucket the ranker tracks.
-func shouldSkipForRanker(ranker domainrank.Ranker, explicit bool, rawURL string) bool {
-	if explicit || ranker == nil {
-		return false
-	}
-	return ranker.InTopBucket(hostFromURL(rawURL))
-}
-
-func hostFromURL(rawURL string) string {
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return ""
-	}
-	return parsed.Hostname()
-}
-
-func filterSearchResults(ctx context.Context, checker SafeguardChecker, ranker domainrank.Ranker, explicit bool, results []search.Result) []search.Result {
+func filterSearchResults(ctx context.Context, checker SafeguardChecker, results []search.Result) []search.Result {
 	indexes := make([]int, 0, len(results))
 	contents := make([]string, 0, len(results))
 	for i, result := range results {
-		if shouldSkipForRanker(ranker, explicit, result.URL) {
-			continue
-		}
 		indexes = append(indexes, i)
 		contents = append(contents, result.Content)
 	}
@@ -299,13 +253,10 @@ func filterSearchResults(ctx context.Context, checker SafeguardChecker, ranker d
 	return filtered
 }
 
-func filterFetchedPages(ctx context.Context, checker SafeguardChecker, ranker domainrank.Ranker, explicit bool, pages []fetch.FetchedPage) []fetch.FetchedPage {
+func filterFetchedPages(ctx context.Context, checker SafeguardChecker, pages []fetch.FetchedPage) []fetch.FetchedPage {
 	indexes := make([]int, 0, len(pages))
 	contents := make([]string, 0, len(pages))
 	for i, page := range pages {
-		if shouldSkipForRanker(ranker, explicit, page.URL) {
-			continue
-		}
 		indexes = append(indexes, i)
 		contents = append(contents, page.Content)
 	}
@@ -338,7 +289,7 @@ func filterFetchedPages(ctx context.Context, checker SafeguardChecker, ranker do
 	return filtered
 }
 
-func filterFetchResults(ctx context.Context, checker SafeguardChecker, ranker domainrank.Ranker, explicit bool, results []fetch.URLResult) []fetch.URLResult {
+func filterFetchResults(ctx context.Context, checker SafeguardChecker, results []fetch.URLResult) []fetch.URLResult {
 	indexes := make([]int, 0, len(results))
 	contents := make([]string, 0, len(results))
 	filtered := make([]fetch.URLResult, len(results))
@@ -346,9 +297,6 @@ func filterFetchResults(ctx context.Context, checker SafeguardChecker, ranker do
 
 	for i, result := range results {
 		if result.Status != fetch.FetchStatusCompleted || result.Content == "" {
-			continue
-		}
-		if shouldSkipForRanker(ranker, explicit, result.URL) {
 			continue
 		}
 		indexes = append(indexes, i)
