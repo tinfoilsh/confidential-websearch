@@ -53,7 +53,7 @@ def load_samples(dataset: str, max_samples: int | None, skip_pairs: int) -> list
         return load_deepset_injection_dataset(max_samples=max_samples)
     if dataset == "browsesafe":
         print("Loading BrowseSafe++ injected pages and their clean copies...")
-        n_pairs = max_samples // 2 if max_samples else BROWSESAFE_DEFAULT_PAIRS
+        n_pairs = max_samples // 2 if max_samples is not None else BROWSESAFE_DEFAULT_PAIRS
         return load_browsesafe_dataset(n_pairs=n_pairs, skip_pairs=skip_pairs)
     print("Loading injection dataset with Common Crawl negatives...")
     return load_injection_dataset(max_samples=max_samples)

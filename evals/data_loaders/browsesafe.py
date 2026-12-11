@@ -77,6 +77,9 @@ def load_browsesafe_dataset(
 
     Skipping lets a policy be tuned on one slice and reported on another.
     """
+    if n_pairs <= 0:
+        return []
+
     pending: dict[str, dict] = {}
     samples: list[PromptInjectionSample] = []
     pairs = 0
