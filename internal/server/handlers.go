@@ -183,18 +183,7 @@ func newFetchHandler(svc *tools.Service, cfg *config.Config, httpReq *http.Reque
 		})
 		results = append(results, rejected...)
 
-		pages := make([]fetch.FetchedPage, 0, len(results))
-		for _, result := range results {
-			if result.Status != fetch.FetchStatusCompleted || result.Content == "" {
-				continue
-			}
-			pages = append(pages, fetch.FetchedPage{
-				URL:     result.URL,
-				Content: result.Content,
-			})
-		}
-
-		return nil, FetchResult{Pages: pages, Results: results}, nil
+		return nil, FetchResult{Pages: fetch.CompletedPages(results), Results: results}, nil
 	}
 }
 

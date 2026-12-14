@@ -51,6 +51,7 @@ func TestLoad_Defaults(t *testing.T) {
 }
 
 func TestLoad_CustomValues(t *testing.T) {
+	t.Setenv("CONTEXT_DEV_API_KEY", "scrape-key")
 	os.Setenv("EXA_API_KEY", "test-api-key")
 	os.Setenv("LISTEN_ADDR", ":9000")
 	os.Setenv("SAFEGUARD_MODEL", "custom-safeguard")
@@ -78,6 +79,9 @@ func TestLoad_CustomValues(t *testing.T) {
 
 	if cfg.ExaAPIKey != "test-api-key" {
 		t.Errorf("ExaAPIKey: expected 'test-api-key', got '%s'", cfg.ExaAPIKey)
+	}
+	if cfg.ContextDevAPIKey != "scrape-key" {
+		t.Error("expected the separate Context.dev API key for fetching")
 	}
 	if cfg.ListenAddr != ":9000" {
 		t.Errorf("ListenAddr: expected ':9000', got '%s'", cfg.ListenAddr)

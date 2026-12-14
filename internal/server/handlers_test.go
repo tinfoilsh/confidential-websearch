@@ -394,7 +394,7 @@ func TestSearchHandler_InvalidContentMode(t *testing.T) {
 }
 
 func TestFetchHandler_EmptyURLs(t *testing.T) {
-	realFetcher := fetch.NewFetcher("test-key")
+	realFetcher := fetch.NewContextDevFetcher("test-key")
 	svc := tools.NewService(nil, realFetcher, nil, nil)
 	handler := newFetchHandler(svc, &config.Config{}, nil)
 
@@ -771,7 +771,7 @@ func TestMCPServer_ToolDiscovery(t *testing.T) {
 
 	searcher := &mockSearchProvider{results: []search.Result{{Title: "Test"}}}
 	cfg := &config.Config{}
-	svc := tools.NewService(searcher, fetch.NewFetcher("test"), nil, nil)
+	svc := tools.NewService(searcher, fetch.NewContextDevFetcher("test"), nil, nil)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "search",
