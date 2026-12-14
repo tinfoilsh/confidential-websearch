@@ -8,7 +8,7 @@ import (
 )
 
 func TestLoad_Defaults(t *testing.T) {
-	envVars := []string{"EXA_API_KEY", "LISTEN_ADDR", "SAFEGUARD_MODEL", "ENABLE_PII_CHECK", "ENABLE_FETCH_INJECTION_CHECK", "ENABLE_SEARCH_INJECTION_CHECK", "CONTROL_PLANE_URL", "USAGE_REPORTER_ID", "USAGE_REPORTER_SECRET", "USAGE_CONTEXT_SECRET"}
+	envVars := []string{"EXA_API_KEY", "LISTEN_ADDR", "SAFEGUARD_MODEL", "ENABLE_PII_CHECK", "ENABLE_FETCH_INJECTION_CHECK", "ENABLE_SEARCH_INJECTION_CHECK", "INJECTION_CHECK_FAIL_CLOSED", "CONTROL_PLANE_URL", "USAGE_REPORTER_ID", "USAGE_REPORTER_SECRET", "USAGE_CONTEXT_SECRET"}
 	originalValues := make(map[string]string)
 	for _, key := range envVars {
 		originalValues[key] = os.Getenv(key)
@@ -39,6 +39,9 @@ func TestLoad_Defaults(t *testing.T) {
 	if !cfg.EnableSearchInjectionCheck {
 		t.Error("EnableSearchInjectionCheck: expected true by default")
 	}
+	if cfg.InjectionCheckFailClosed {
+		t.Error("InjectionCheckFailClosed: expected false by default")
+	}
 	if cfg.ExaAPIKey != "" {
 		t.Errorf("ExaAPIKey: expected empty, got '%s'", cfg.ExaAPIKey)
 	}
@@ -58,6 +61,7 @@ func TestLoad_CustomValues(t *testing.T) {
 	os.Setenv("ENABLE_PII_CHECK", "false")
 	os.Setenv("ENABLE_FETCH_INJECTION_CHECK", "false")
 	os.Setenv("ENABLE_SEARCH_INJECTION_CHECK", "false")
+	t.Setenv("INJECTION_CHECK_FAIL_CLOSED", "true")
 	os.Setenv("CONTROL_PLANE_URL", "https://controlplane.example")
 	os.Setenv("USAGE_REPORTER_ID", "reporter-id")
 	os.Setenv("USAGE_REPORTER_SECRET", "secret")
@@ -97,6 +101,9 @@ func TestLoad_CustomValues(t *testing.T) {
 	}
 	if cfg.EnableSearchInjectionCheck {
 		t.Error("EnableSearchInjectionCheck: expected false")
+	}
+	if !cfg.InjectionCheckFailClosed {
+		t.Error("InjectionCheckFailClosed: expected true")
 	}
 	if cfg.ControlPlaneURL != "https://controlplane.example" {
 		t.Errorf("ControlPlaneURL: expected custom control plane URL, got '%s'", cfg.ControlPlaneURL)

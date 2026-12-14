@@ -61,6 +61,10 @@ func (f *ContextDevFetcher) FetchURLs(ctx context.Context, urls []string) []Fetc
 // Context.dev's batch endpoint does not support ZDR. Share one live scrape
 // per distinct URL within this call, never across callers.
 func (f *ContextDevFetcher) FetchURLResults(ctx context.Context, urls []string) []URLResult {
+	return f.FetchURLResultsWithOptions(ctx, urls, Options{})
+}
+
+func (f *ContextDevFetcher) FetchURLResultsWithOptions(ctx context.Context, urls []string, opts Options) []URLResult {
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
 
@@ -80,7 +84,7 @@ func (f *ContextDevFetcher) FetchURLResults(ctx context.Context, urls []string) 
 	var wg sync.WaitGroup
 	for target, indexes := range positions {
 		wg.Go(func() {
-			result := f.scrape(ctx, target)
+			result := f.scrape(ctx, target, opts.MaxContentChars)
 			for _, i := range indexes {
 				results[i] = result
 				results[i].URL = urls[i]
@@ -91,7 +95,7 @@ func (f *ContextDevFetcher) FetchURLResults(ctx context.Context, urls []string) 
 	return results
 }
 
-func (f *ContextDevFetcher) scrape(ctx context.Context, target string) URLResult {
+func (f *ContextDevFetcher) scrape(ctx context.Context, target string, maxChars int) URLResult {
 	failed := URLResult{Status: FetchStatusFailed, Error: fetchProviderError}
 	select {
 	case f.slots <- struct{}{}:
@@ -121,5 +125,6 @@ func (f *ContextDevFetcher) scrape(ctx context.Context, target string) URLResult
 	if text == "" {
 		return URLResult{Status: FetchStatusFailed, Error: emptyContentError}
 	}
-	return URLResult{Status: FetchStatusCompleted, Content: truncate(text)}
+	content, truncated := TruncateTo(text, maxChars)
+	return URLResult{Status: FetchStatusCompleted, Content: content, Truncated: truncated}
 }

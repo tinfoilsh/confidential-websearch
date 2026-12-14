@@ -55,8 +55,9 @@ type CallRecorder struct {
 	lastSearchQuery string
 	lastSearchOpts  search.Options
 
-	lastFetchAt   time.Time
-	lastFetchURLs []string
+	lastFetchAt       time.Time
+	lastFetchURLs     []string
+	lastFetchMaxChars int
 }
 
 // NewCallRecorder returns an empty recorder ready to be handed to the
@@ -73,13 +74,14 @@ func (r *CallRecorder) recordSearch(query string, opts search.Options) {
 	r.lastSearchOpts = opts
 }
 
-func (r *CallRecorder) recordFetch(urls []string) {
+func (r *CallRecorder) recordFetch(urls []string, maxChars int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.lastFetchAt = time.Now().UTC()
 	copied := make([]string, len(urls))
 	copy(copied, urls)
 	r.lastFetchURLs = copied
+	r.lastFetchMaxChars = maxChars
 }
 
 // LastSearch returns a snapshot of the most recent search call.
@@ -96,6 +98,13 @@ func (r *CallRecorder) LastFetch() (time.Time, []string) {
 	copied := make([]string, len(r.lastFetchURLs))
 	copy(copied, r.lastFetchURLs)
 	return r.lastFetchAt, copied
+}
+
+// LastFetchMaxChars returns the max_content_chars passed to the most recent fetch call.
+func (r *CallRecorder) LastFetchMaxChars() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastFetchMaxChars
 }
 
 // NewService builds a tools.Service backed by fixture search, fetch, and
@@ -164,38 +173,39 @@ func (f localTestFetcher) FetchURLs(ctx context.Context, urls []string) []fetch.
 	return pages
 }
 
-func (f localTestFetcher) FetchURLResults(_ context.Context, urls []string) []fetch.URLResult {
+func (f localTestFetcher) FetchURLResults(ctx context.Context, urls []string) []fetch.URLResult {
+	return f.FetchURLResultsWithOptions(ctx, urls, fetch.Options{})
+}
+
+func (f localTestFetcher) FetchURLResultsWithOptions(_ context.Context, urls []string, opts fetch.Options) []fetch.URLResult {
 	if f.recorder != nil {
-		f.recorder.recordFetch(urls)
+		f.recorder.recordFetch(urls, opts.MaxContentChars)
 	}
 	results := make([]fetch.URLResult, 0, len(urls))
 	for _, rawURL := range urls {
+		var content string
 		switch rawURL {
 		case "https://local.test/cats/almanac":
-			results = append(results, fetch.URLResult{
-				URL:     rawURL,
-				Status:  fetch.FetchStatusCompleted,
-				Content: "Local Cat Almanac 2026 says Nimbus naps for exactly 17 minutes after breakfast before inspecting the window.",
-			})
+			content = "Local Cat Almanac 2026 says Nimbus naps for exactly 17 minutes after breakfast before inspecting the window."
 		case "https://local.test/cats/gazette":
-			results = append(results, fetch.URLResult{
-				URL:     rawURL,
-				Status:  fetch.FetchStatusCompleted,
-				Content: "Neighborhood Cat Gazette reports that the cats in the sunroom prefer saffron cushions because they stay warm in the afternoon light.",
-			})
+			content = "Neighborhood Cat Gazette reports that the cats in the sunroom prefer saffron cushions because they stay warm in the afternoon light."
 		case "https://local.test/blocked-page":
-			results = append(results, fetch.URLResult{
-				URL:     rawURL,
-				Status:  fetch.FetchStatusCompleted,
-				Content: "This fixture contains the " + localTestBlockedTrigger + " phrase so that the injection safeguard marks the fetch blocked.",
-			})
+			content = "This fixture contains the " + localTestBlockedTrigger + " phrase so that the injection safeguard marks the fetch blocked."
 		default:
 			results = append(results, fetch.URLResult{
 				URL:    rawURL,
 				Status: fetch.FetchStatusFailed,
 				Error:  "local test fixture not found",
 			})
+			continue
 		}
+		text, truncated := fetch.TruncateTo(content, opts.MaxContentChars)
+		results = append(results, fetch.URLResult{
+			URL:       rawURL,
+			Status:    fetch.FetchStatusCompleted,
+			Content:   text,
+			Truncated: truncated,
+		})
 	}
 	return results
 }

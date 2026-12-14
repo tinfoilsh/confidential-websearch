@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -12,6 +13,45 @@ import (
 	"github.com/openai/openai-go/v3"
 	"github.com/tinfoilsh/tinfoil-go"
 )
+
+const (
+	InjectionStatusPassed      = "passed"
+	InjectionStatusPartial     = "partial"
+	InjectionStatusBlocked     = "blocked"
+	InjectionStatusUnchecked   = "unchecked"
+	InjectionStatusUnavailable = "unavailable"
+	InjectionStatusDisabled    = "disabled"
+)
+
+// PromptInjectionSummary summarizes prompt-injection screening across a tool call.
+type PromptInjectionSummary struct {
+	Status    string `json:"status"`
+	Passed    int    `json:"passed"`
+	Blocked   int    `json:"blocked"`
+	Unchecked int    `json:"unchecked"`
+}
+
+// SummarizeInjectionChecks computes the aggregate screening status and counts.
+func SummarizeInjectionChecks(enabled bool, passed, blocked, unchecked int) PromptInjectionSummary {
+	if !enabled {
+		return PromptInjectionSummary{Status: InjectionStatusDisabled}
+	}
+	status := InjectionStatusPassed
+	switch {
+	case unchecked > 0 && passed == 0 && blocked == 0:
+		status = InjectionStatusUnchecked
+	case unchecked > 0:
+		status = InjectionStatusPartial
+	case blocked > 0 && passed == 0:
+		status = InjectionStatusBlocked
+	}
+	return PromptInjectionSummary{
+		Status:    status,
+		Passed:    passed,
+		Blocked:   blocked,
+		Unchecked: unchecked,
+	}
+}
 
 // DefaultModel is the default safeguard model
 const DefaultModel = "decision-large"
@@ -120,14 +160,22 @@ func decideInjection(ctx context.Context, client *tinfoil.Client, model, questio
 	if err != nil {
 		return 0, fmt.Errorf("decision call failed: %w", err)
 	}
-	for _, answer := range decision.Answers {
+	return extractInjectionProbability(decision.Answers)
+}
+
+func extractInjectionProbability(answers []openai.DecisionAnswerUnion) (float64, error) {
+	for _, answer := range answers {
 		if answer.Name != injectionQuestionName {
 			continue
 		}
 		if answer.Type != "predicate" {
 			return 0, fmt.Errorf("decision model returned a %q answer", answer.Type)
 		}
-		return answer.AsPredicate().Probability, nil
+		predicate := answer.AsPredicate()
+		if !predicate.JSON.Probability.Valid() || math.IsNaN(predicate.Probability) || math.IsInf(predicate.Probability, 0) {
+			return 0, errors.New("decision model returned an invalid probability")
+		}
+		return predicate.Probability, nil
 	}
 	return 0, errors.New("decision model returned no answer")
 }

@@ -51,11 +51,24 @@ func NewMCPServer(svc *tools.Service, cfg *config.Config, descriptions config.To
 		return result, output, err
 	})
 
+	fetchOutputSchema, err := jsonschema.For[FetchResult](nil)
+	if err != nil {
+		panic(fmt.Sprintf("building fetch output schema: %v", err))
+	}
+	fetchHandler := instrumentTool("fetch", newFetchHandlerWithUsage(svc, cfg, reporter, request))
+
 	mcp.AddTool(server, &mcp.Tool{
-		Name:        "fetch",
-		Description: descriptions.Fetch,
-		InputSchema: fetchSchema,
-	}, instrumentTool("fetch", newFetchHandlerWithUsage(svc, cfg, reporter, request)))
+		Name:         "fetch",
+		Description:  descriptions.Fetch,
+		InputSchema:  fetchSchema,
+		OutputSchema: fetchOutputSchema,
+	}, func(ctx context.Context, req *mcp.CallToolRequest, args FetchArgs) (*mcp.CallToolResult, any, error) {
+		result, output, err := fetchHandler(ctx, req, args)
+		if result != nil && result.IsError {
+			return result, nil, err
+		}
+		return result, output, err
+	})
 
 	return server
 }

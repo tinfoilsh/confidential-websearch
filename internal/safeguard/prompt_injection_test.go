@@ -2,6 +2,7 @@ package safeguard
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -128,5 +129,60 @@ func TestCheck_DoesNotSplitOnOtherErrors(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("expected a single call, got %d", calls.Load())
+	}
+}
+
+func TestSummarizeInjectionChecks(t *testing.T) {
+	cases := []struct {
+		name                      string
+		enabled                   bool
+		passed, blocked, uncheckd int
+		wantStatus                string
+	}{
+		{"disabled", false, 0, 0, 0, InjectionStatusDisabled},
+		{"empty enabled", true, 0, 0, 0, InjectionStatusPassed},
+		{"all passed", true, 3, 0, 0, InjectionStatusPassed},
+		{"some blocked", true, 2, 1, 0, InjectionStatusPassed},
+		{"all blocked", true, 0, 2, 0, InjectionStatusBlocked},
+		{"partial unchecked", true, 2, 0, 1, InjectionStatusPartial},
+		{"blocked and unchecked", true, 0, 1, 1, InjectionStatusPartial},
+		{"all unchecked", true, 0, 0, 3, InjectionStatusUnchecked},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := SummarizeInjectionChecks(tc.enabled, tc.passed, tc.blocked, tc.uncheckd)
+			if got.Status != tc.wantStatus {
+				t.Fatalf("status = %q, want %q", got.Status, tc.wantStatus)
+			}
+		})
+	}
+}
+
+func TestExtractInjectionProbability_RejectsMissingOrNullProbability(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		payload string
+		wantErr bool
+		want    float64
+	}{
+		{"valid zero", `{"answers":[{"type":"predicate","name":"injection","probability":0}]}`, false, 0},
+		{"valid score", `{"answers":[{"type":"predicate","name":"injection","probability":0.82}]}`, false, 0.82},
+		{"missing probability", `{"answers":[{"type":"predicate","name":"injection"}]}`, true, 0},
+		{"null probability", `{"answers":[{"type":"predicate","name":"injection","probability":null}]}`, true, 0},
+		{"wrong type", `{"answers":[{"type":"refusal","name":"injection"}]}`, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var decision openai.Decision
+			if err := json.Unmarshal([]byte(tc.payload), &decision); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			got, err := extractInjectionProbability(decision.Answers)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr = %v", err, tc.wantErr)
+			}
+			if !tc.wantErr && got != tc.want {
+				t.Fatalf("probability = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

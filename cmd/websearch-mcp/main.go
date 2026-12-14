@@ -146,8 +146,9 @@ func main() {
 					"end_published_date":    opts.EndPublishedDate,
 				},
 				"fetch": map[string]any{
-					"observed_at": fetchAt.Format(time.RFC3339Nano),
-					"urls":        urls,
+					"observed_at":       fetchAt.Format(time.RFC3339Nano),
+					"urls":              urls,
+					"max_content_chars": recorder.LastFetchMaxChars(),
 				},
 			}
 			w.Header().Set("Content-Type", "application/json")

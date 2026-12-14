@@ -17,12 +17,13 @@ const (
 
 // Result represents a single search result
 type Result struct {
-	Title         string `json:"title"`
-	URL           string `json:"url"`
-	Content       string `json:"content"`
-	Favicon       string `json:"favicon,omitempty"`
-	PublishedDate string `json:"published_date,omitempty"`
-	Author        string `json:"author,omitempty"`
+	Title          string `json:"title"`
+	URL            string `json:"url"`
+	Content        string `json:"content"`
+	Favicon        string `json:"favicon,omitempty"`
+	PublishedDate  string `json:"published_date,omitempty"`
+	Author         string `json:"author,omitempty"`
+	InjectionCheck string `json:"injection_check,omitempty"`
 }
 
 type ContentMode string

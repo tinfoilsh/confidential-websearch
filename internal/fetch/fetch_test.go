@@ -204,3 +204,27 @@ func TestTruncate(t *testing.T) {
 		t.Error("expected truncation notice")
 	}
 }
+
+func TestTruncateTo_CustomLimitsAndFlag(t *testing.T) {
+	short, truncated := TruncateTo("hello", 10)
+	if short != "hello" || truncated {
+		t.Fatalf("got (%q, %v), want (\"hello\", false)", short, truncated)
+	}
+
+	capped, truncated := TruncateTo(strings.Repeat("a", 25), 10)
+	if !truncated || capped != strings.Repeat("a", 10)+truncationNotice {
+		t.Fatalf("unexpected custom truncation: (%q, %v)", capped, truncated)
+	}
+
+	overDefault := strings.Repeat("b", DefaultMaxContentLength+500)
+	kept, truncated := TruncateTo(overDefault, DefaultMaxContentLength+1000)
+	if truncated || kept != overDefault {
+		t.Fatalf("expected custom cap above default to preserve content, truncated=%v len=%d", truncated, len(kept))
+	}
+
+	overMax := strings.Repeat("c", MaxFetchContentLength+50)
+	clamped, truncated := TruncateTo(overMax, MaxFetchContentLength+500)
+	if !truncated || len([]rune(clamped)) != MaxFetchContentLength+len([]rune(truncationNotice)) {
+		t.Fatalf("expected cap clamped to MaxFetchContentLength, truncated=%v len=%d", truncated, len([]rune(clamped)))
+	}
+}
