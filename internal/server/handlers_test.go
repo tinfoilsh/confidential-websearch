@@ -300,14 +300,12 @@ func TestSearchHandler_ForwardsNewExaKnobs(t *testing.T) {
 	svc := tools.NewService(searcher, nil, nil, nil)
 	handler := newSearchHandler(svc, &config.Config{}, nil)
 
-	zero := 0
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, SearchArgs{
 		Query:              "test",
 		ExcludedDomains:    []string{"Aggregator.Example", " spam.example "},
 		Category:           "news",
 		StartPublishedDate: "2024-01-01",
 		EndPublishedDate:   "2024-12-31T23:59:59Z",
-		MaxAgeHours:        &zero,
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -325,9 +323,6 @@ func TestSearchHandler_ForwardsNewExaKnobs(t *testing.T) {
 	}
 	if searcher.lastOpts.EndPublishedDate != "2024-12-31T23:59:59Z" {
 		t.Errorf("expected end date preserved, got %q", searcher.lastOpts.EndPublishedDate)
-	}
-	if searcher.lastOpts.MaxAgeHours == nil || *searcher.lastOpts.MaxAgeHours != 0 {
-		t.Errorf("expected max_age_hours=0 forwarded, got %v", searcher.lastOpts.MaxAgeHours)
 	}
 }
 
@@ -816,11 +811,6 @@ func TestMCPServer_ToolDiscovery(t *testing.T) {
 }
 
 func TestMCPServer_SearchToolCall(t *testing.T) {
-	server := mcp.NewServer(&mcp.Implementation{
-		Name:    "test-websearch",
-		Version: "test",
-	}, nil)
-
 	searcher := &mockSearchProvider{
 		results: []search.Result{
 			{
@@ -835,11 +825,7 @@ func TestMCPServer_SearchToolCall(t *testing.T) {
 	cfg := &config.Config{}
 	svc := tools.NewService(searcher, nil, nil, nil)
 
-	mcp.AddTool(server, &mcp.Tool{
-		Name:        "search",
-		Description: "Search the web",
-	}, newSearchHandler(svc, cfg, nil))
-
+	server := NewMCPServer(svc, cfg, config.ToolDescriptions{}, nil, "test", nil)
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v1"}, nil)
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 
@@ -851,9 +837,33 @@ func TestMCPServer_SearchToolCall(t *testing.T) {
 	}
 	defer session.Close()
 
-	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+	// The fixture describes the caller's expectations. MCP accepts type and
+	// max_age_hours but ignores both, so the provider always gets the same options.
+	type legacySearchArgs struct {
+		Query string `json:"query"`
+		Type  string `json:"type"`
+		// MaxAgeHours controls Exa's livecrawl cache. Nil = Exa default (livecrawl
+		// only when no cache exists); pointer to 0 = force livecrawl every time;
+		// pointer to -1 = never livecrawl (cache-only).
+		MaxAgeHours *int `json:"max_age_hours,omitempty"`
+	}
+	const query = "golang"
+	plain, err := session.CallTool(t.Context(), &mcp.CallToolParams{
 		Name:      "search",
-		Arguments: mustJSON(t, SearchArgs{Query: "golang"}),
+		Arguments: SearchArgs{Query: query},
+	})
+	if err != nil || plain.IsError {
+		t.Fatalf("plain search failed: %v, %v", err, plain)
+	}
+	wantOpts := searcher.lastOpts
+	zero := 0
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "search",
+		Arguments: legacySearchArgs{
+			Query:       query,
+			Type:        "fast", // Use fast type to guarantee ZDR (Exa maintains the index)
+			MaxAgeHours: &zero,
+		},
 	})
 	if err != nil {
 		t.Fatalf("failed to call search tool: %v", err)
@@ -861,6 +871,9 @@ func TestMCPServer_SearchToolCall(t *testing.T) {
 
 	if result.IsError {
 		t.Fatalf("tool returned error: %v", result.Content)
+	}
+	if !reflect.DeepEqual(searcher.lastOpts, wantOpts) {
+		t.Fatalf("legacy arguments changed provider options: got %+v, want %+v", searcher.lastOpts, wantOpts)
 	}
 
 	if len(result.Content) == 0 {
@@ -877,21 +890,6 @@ func TestMCPServer_SearchToolCall(t *testing.T) {
 	}
 	if first["published_date"] != "2026-08-10" {
 		t.Fatalf("expected structured publication date, got %#v", first)
-	}
-}
-
-func mustJSON(t *testing.T, v any) map[string]any {
-	t.Helper()
-	switch val := v.(type) {
-	case SearchArgs:
-		m := map[string]any{"query": val.Query}
-		if val.MaxResults > 0 {
-			m["max_results"] = val.MaxResults
-		}
-		return m
-	default:
-		t.Fatalf("unsupported type for mustJSON: %T", v)
-		return nil
 	}
 }
 

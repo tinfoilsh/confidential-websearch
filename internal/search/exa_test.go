@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -314,7 +315,6 @@ func TestExaProvider_Search_NewKnobsForwardedToRequest(t *testing.T) {
 	}))
 	defer server.Close()
 
-	zero := 0
 	provider := newTestProvider(server.URL)
 	_, err := provider.Search(context.Background(), "q", Options{
 		MaxResults:         5,
@@ -322,7 +322,6 @@ func TestExaProvider_Search_NewKnobsForwardedToRequest(t *testing.T) {
 		Category:           CategoryNews,
 		StartPublishedDate: "2024-01-01T00:00:00Z",
 		EndPublishedDate:   "2024-12-31T00:00:00Z",
-		MaxAgeHours:        &zero,
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -339,9 +338,6 @@ func TestExaProvider_Search_NewKnobsForwardedToRequest(t *testing.T) {
 	}
 	if receivedReq.EndPublishedDate != "2024-12-31T00:00:00Z" {
 		t.Errorf("endPublishedDate not forwarded, got %q", receivedReq.EndPublishedDate)
-	}
-	if receivedReq.Contents == nil || receivedReq.Contents.MaxAgeHours == nil || *receivedReq.Contents.MaxAgeHours != 0 {
-		t.Errorf("maxAgeHours=0 not forwarded, got %+v", receivedReq.Contents)
 	}
 }
 
@@ -366,10 +362,6 @@ func TestExaProvider_Search_NewKnobsOmittedWhenUnset(t *testing.T) {
 			t.Errorf("expected %q to be omitted when unset, but it was sent", key)
 		}
 	}
-	contents, _ := raw["contents"].(map[string]any)
-	if _, present := contents["maxAgeHours"]; present {
-		t.Error("expected contents.maxAgeHours to be omitted when unset")
-	}
 }
 
 func stringSliceEqual(a, b []string) bool {
@@ -385,40 +377,38 @@ func stringSliceEqual(a, b []string) bool {
 }
 
 func TestExaProvider_Search_RequestBody(t *testing.T) {
-	var receivedReq exaRequest
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewDecoder(r.Body).Decode(&receivedReq)
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(exaResponse{})
-	}))
-	defer server.Close()
+	for _, mode := range []ContentMode{ContentModeText, ContentModeHighlights} {
+		t.Run(string(mode), func(t *testing.T) {
+			const query = "my search query"
+			content := map[string]any{"maxCharacters": float64(1234)}
+			if mode == ContentModeHighlights {
+				content["query"] = query
+			}
+			want := map[string]any{
+				"query": query, "type": "lite", "numResults": float64(10), "userLocation": "us",
+				"contents": map[string]any{string(mode): content},
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				if !reflect.DeepEqual(body, want) {
+					t.Errorf("unexpected Exa Lite request: got %v, want %v", body, want)
+				}
+				json.NewEncoder(w).Encode(exaResponse{})
+			}))
+			defer server.Close()
 
-	provider := newTestProvider(server.URL)
-	provider.Search(context.Background(), "my search query", Options{
-		MaxResults:           10,
-		MaxContentCharacters: 1234,
-		UserLocationCountry:  "us",
-	})
-
-	if receivedReq.Query != "my search query" {
-		t.Errorf("expected query 'my search query', got '%s'", receivedReq.Query)
-	}
-	if receivedReq.Type != "fast" {
-		t.Errorf("expected type 'fast', got '%s'", receivedReq.Type)
-	}
-	if receivedReq.NumResults != 10 {
-		t.Errorf("expected numResults 10, got %d", receivedReq.NumResults)
-	}
-	if receivedReq.UserLocation != "us" {
-		t.Errorf("expected userLocation 'us', got %q", receivedReq.UserLocation)
-	}
-	if receivedReq.Contents == nil || receivedReq.Contents.Text == nil {
-		t.Error("expected contents.text to be set")
-	}
-	if receivedReq.Contents != nil && receivedReq.Contents.Text != nil && receivedReq.Contents.Text.MaxCharacters != 1234 {
-		t.Errorf("expected maxCharacters 1234, got %d", receivedReq.Contents.Text.MaxCharacters)
-	}
-	if receivedReq.Contents != nil && receivedReq.Contents.Highlights != nil {
-		t.Errorf("expected highlights to be omitted in text mode")
+			_, err := newTestProvider(server.URL).Search(t.Context(), query, Options{
+				MaxResults:           10,
+				MaxContentCharacters: 1234,
+				UserLocationCountry:  "us",
+				ContentMode:          mode,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 const (
 	defaultExaBaseURL = "https://api.exa.ai"
+	exaSearchTypeLite = "lite"
 
 	// fallbackExaMaxResults is the last-resort result count applied when
 	// callers reach the Exa layer with a zero/negative MaxResults. The
@@ -39,7 +40,7 @@ func (p *ExaProvider) Name() string {
 // See: https://docs.exa.ai/reference/search
 type exaRequest struct {
 	Query              string            `json:"query"`
-	Type               string            `json:"type,omitempty"`
+	Type               string            `json:"type"`
 	NumResults         int               `json:"numResults,omitempty"`
 	UserLocation       string            `json:"userLocation,omitempty"`
 	IncludeDomains     []string          `json:"includeDomains,omitempty"`
@@ -51,9 +52,8 @@ type exaRequest struct {
 }
 
 type exaContentsParam struct {
-	Text        *exaTextParam       `json:"text,omitempty"`
-	Highlights  *exaHighlightsParam `json:"highlights,omitempty"`
-	MaxAgeHours *int                `json:"maxAgeHours,omitempty"`
+	Text       *exaTextParam       `json:"text,omitempty"`
+	Highlights *exaHighlightsParam `json:"highlights,omitempty"`
 }
 
 type exaTextParam struct {
@@ -102,13 +102,11 @@ func (p *ExaProvider) Search(ctx context.Context, query string, opts Options) ([
 			MaxCharacters: maxCharacters,
 		}
 	}
-	if opts.MaxAgeHours != nil {
-		contents.MaxAgeHours = opts.MaxAgeHours
-	}
 
+	// Lite is index-only and rejects freshness controls, even maxAgeHours: -1.
 	reqBody := exaRequest{
 		Query:      query,
-		Type:       "fast", // Use fast type to guarantee ZDR (Exa maintains the index)
+		Type:       exaSearchTypeLite,
 		NumResults: maxResults,
 		Contents:   contents,
 	}

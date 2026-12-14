@@ -144,7 +144,6 @@ func main() {
 					"category":              string(opts.Category),
 					"start_published_date":  opts.StartPublishedDate,
 					"end_published_date":    opts.EndPublishedDate,
-					"max_age_hours":         opts.MaxAgeHours,
 				},
 				"fetch": map[string]any{
 					"observed_at": fetchAt.Format(time.RFC3339Nano),

@@ -23,7 +23,7 @@ func TestExaProvider_Integration_RealSearch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	results, err := provider.Search(ctx, "golang testing best practices", Options{MaxResults: 3})
+	results, err := provider.Search(ctx, "golang testing best practices", Options{MaxResults: 3, ContentMode: ContentModeHighlights})
 	if err != nil {
 		t.Fatalf("search failed: %v", err)
 	}

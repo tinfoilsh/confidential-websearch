@@ -1,7 +1,7 @@
 tools:
   search:
     description: >-
-      Search the web for current information. Returns ranked results with
+      Search indexed web pages without fetching them live. Returns ranked results with
       titles, URLs, snippets, and publication dates. Also returns pii_checked
       (whether the PII check completed), pii_masked (whether any spans were
       removed), redacted_query (query after filtering, only when checked),
@@ -18,9 +18,8 @@ tools:
       user_location_country (ISO country code); allowed_domains ([]string);
       excluded_domains ([]string); content_mode ("highlights"|"text");
       max_content_chars (int); category (string); start_published_date
-      (ISO-8601); end_published_date (ISO-8601); max_age_hours (int, -1
-      disables livecrawl, 0 forces it). Unknown arguments are silently
-      ignored.
+      (ISO-8601); end_published_date (ISO-8601). Unknown arguments are
+      silently ignored.
 
   fetch:
     description: >-
