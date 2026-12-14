@@ -837,6 +837,8 @@ func TestMCPServer_SearchToolCall(t *testing.T) {
 	}
 	defer session.Close()
 
+	// The fixture describes the caller's expectations. MCP accepts type and
+	// max_age_hours but ignores both, so the provider always gets the same options.
 	type legacySearchArgs struct {
 		Query string `json:"query"`
 		Type  string `json:"type"`
@@ -845,11 +847,20 @@ func TestMCPServer_SearchToolCall(t *testing.T) {
 		// pointer to -1 = never livecrawl (cache-only).
 		MaxAgeHours *int `json:"max_age_hours,omitempty"`
 	}
+	const query = "golang"
+	plain, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "search",
+		Arguments: SearchArgs{Query: query},
+	})
+	if err != nil || plain.IsError {
+		t.Fatalf("plain search failed: %v, %v", err, plain)
+	}
+	wantOpts := searcher.lastOpts
 	zero := 0
 	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
 		Name: "search",
 		Arguments: legacySearchArgs{
-			Query:       "golang",
+			Query:       query,
 			Type:        "fast", // Use fast type to guarantee ZDR (Exa maintains the index)
 			MaxAgeHours: &zero,
 		},
@@ -860,6 +871,9 @@ func TestMCPServer_SearchToolCall(t *testing.T) {
 
 	if result.IsError {
 		t.Fatalf("tool returned error: %v", result.Content)
+	}
+	if !reflect.DeepEqual(searcher.lastOpts, wantOpts) {
+		t.Fatalf("legacy arguments changed provider options: got %+v, want %+v", searcher.lastOpts, wantOpts)
 	}
 
 	if len(result.Content) == 0 {
