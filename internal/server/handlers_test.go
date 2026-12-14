@@ -1206,11 +1206,16 @@ func TestFetchHandler_MaxContentCharsValidationAndTruncation(t *testing.T) {
 	svc := tools.NewService(nil, fetcher, &mockSafeguard{}, nil)
 	handler := newFetchHandler(svc, &config.Config{EnableFetchInjectionCheck: true}, nil)
 
-	if _, _, err := handler(context.Background(), &mcp.CallToolRequest{}, FetchArgs{URLs: []string{targetURL}, MaxContentChars: -1}); err == nil {
-		t.Fatal("expected error for negative max_content_chars")
+	if _, _, err := handler(context.Background(), &mcp.CallToolRequest{}, FetchArgs{URLs: []string{targetURL}, MaxContentChars: -2}); err == nil {
+		t.Fatal("expected error for max_content_chars below -1")
 	}
-	if _, _, err := handler(context.Background(), &mcp.CallToolRequest{}, FetchArgs{URLs: []string{targetURL}, MaxContentChars: fetch.MaxFetchContentLength + 1}); err == nil {
-		t.Fatal("expected error for max_content_chars above ceiling")
+
+	_, unlimited, err := handler(context.Background(), &mcp.CallToolRequest{}, FetchArgs{URLs: []string{targetURL}, MaxContentChars: fetch.NoContentLengthLimit})
+	if err != nil {
+		t.Fatalf("unexpected error for no-limit fetch: %v", err)
+	}
+	if len(unlimited.Results) != 1 || unlimited.Results[0].Truncated || len(unlimited.Results[0].Content) != 100 {
+		t.Fatalf("expected untruncated result for -1, got %+v", unlimited.Results)
 	}
 
 	_, result, err := handler(context.Background(), &mcp.CallToolRequest{}, FetchArgs{URLs: []string{targetURL}, MaxContentChars: 20})

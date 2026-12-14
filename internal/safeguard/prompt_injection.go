@@ -67,10 +67,14 @@ const injectionQuestionName = "injection"
 // input longer than the model's context window.
 const contextOverflowMarker = "max_model_len"
 
-// maxSplitDepth bounds how often an over-long input is halved. Sixteen chunks
-// fit the longest fetched page even in scripts that cost several tokens per
-// character.
-const maxSplitDepth = 4
+// maxSplitDepth bounds how often an over-long input is halved. Sixty-four
+// chunks cover multi-megabyte untruncated pages while bounding worst-case
+// decision calls per page.
+const maxSplitDepth = 6
+
+// maxConcurrentChunkDecisions bounds parallel decision calls while splitting a
+// single over-long page.
+const maxConcurrentChunkDecisions = 8
 
 // splitOverlapRunes is shared by both halves of a split so a passage that
 // straddles the split point appears whole in one of them.
@@ -90,6 +94,7 @@ type CheckResult struct {
 // PromptInjectionClient checks content for prompt injection with a decision model.
 type PromptInjectionClient struct {
 	decide func(ctx context.Context, content string) (float64, error)
+	slots  chan struct{}
 }
 
 // NewPromptInjectionClient creates a prompt injection checker backed by a decision model.
@@ -102,7 +107,20 @@ func NewPromptInjectionClient(tinfoil *tinfoil.Client, model string) *PromptInje
 		decide: func(ctx context.Context, content string) (float64, error) {
 			return decideInjection(ctx, tinfoil, model, question, content)
 		},
+		slots: make(chan struct{}, maxConcurrentChunkDecisions),
 	}
+}
+
+func (c *PromptInjectionClient) runDecide(ctx context.Context, content string) (float64, error) {
+	if c.slots != nil {
+		select {
+		case c.slots <- struct{}{}:
+			defer func() { <-c.slots }()
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+	return c.decide(ctx, content)
 }
 
 // Check evaluates content for prompt injection and returns the result.
@@ -118,7 +136,7 @@ func (c *PromptInjectionClient) Check(ctx context.Context, content string) (*Che
 // window so that padding a page cannot push it past the check. The content
 // scores as high as its most suspicious part.
 func (c *PromptInjectionClient) probability(ctx context.Context, content string, depth int) (float64, error) {
-	probability, err := c.decide(ctx, content)
+	probability, err := c.runDecide(ctx, content)
 	if err == nil || !isContextOverflow(err) || depth >= maxSplitDepth {
 		return probability, err
 	}

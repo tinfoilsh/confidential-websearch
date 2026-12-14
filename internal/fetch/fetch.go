@@ -16,8 +16,8 @@ import (
 const (
 	// DefaultMaxContentLength is the default per-page character cap.
 	DefaultMaxContentLength = 50000
-	// MaxFetchContentLength is the upper bound callers may request for per-page fetched content.
-	MaxFetchContentLength = 200000
+	// NoContentLengthLimit disables per-page character truncation.
+	NoContentLengthLimit = -1
 	// maxContentLength caps the per-page text returned to callers.
 	maxContentLength = DefaultMaxContentLength
 	truncationNotice = "\n\n[content truncated]"
@@ -193,20 +193,17 @@ func (f *Fetcher) callExa(ctx context.Context, urls []string) (map[string]string
 	return contents, nil
 }
 
-func normalizeMaxContentLength(maxChars int) int {
-	if maxChars <= 0 {
-		return DefaultMaxContentLength
-	}
-	if maxChars > MaxFetchContentLength {
-		return MaxFetchContentLength
-	}
-	return maxChars
-}
-
-// TruncateTo caps s at maxChars Unicode code points (defaulting to DefaultMaxContentLength
-// and bounded by MaxFetchContentLength) and reports whether truncation occurred.
+// TruncateTo caps s at maxChars Unicode code points (defaulting to
+// DefaultMaxContentLength when maxChars == 0, and skipping truncation when
+// maxChars == NoContentLengthLimit) and reports whether truncation occurred.
 func TruncateTo(s string, maxChars int) (string, bool) {
-	limit := normalizeMaxContentLength(maxChars)
+	if maxChars == NoContentLengthLimit {
+		return s, false
+	}
+	limit := maxChars
+	if limit <= 0 {
+		limit = DefaultMaxContentLength
+	}
 	runes := []rune(s)
 	if len(runes) > limit {
 		return string(runes[:limit]) + truncationNotice, true

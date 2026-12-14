@@ -222,9 +222,8 @@ func TestTruncateTo_CustomLimitsAndFlag(t *testing.T) {
 		t.Fatalf("expected custom cap above default to preserve content, truncated=%v len=%d", truncated, len(kept))
 	}
 
-	overMax := strings.Repeat("c", MaxFetchContentLength+50)
-	clamped, truncated := TruncateTo(overMax, MaxFetchContentLength+500)
-	if !truncated || len([]rune(clamped)) != MaxFetchContentLength+len([]rune(truncationNotice)) {
-		t.Fatalf("expected cap clamped to MaxFetchContentLength, truncated=%v len=%d", truncated, len([]rune(clamped)))
+	unlimited, truncated := TruncateTo(overDefault, NoContentLengthLimit)
+	if truncated || unlimited != overDefault {
+		t.Fatalf("expected NoContentLengthLimit to preserve full content, truncated=%v len=%d", truncated, len(unlimited))
 	}
 }

@@ -117,7 +117,7 @@ type FetchArgs struct {
 	URLs            []string `json:"urls" jsonschema:"One or more HTTP/HTTPS URLs to fetch. Each page is rendered in a headless browser and converted to clean markdown. Maximum 20 URLs per request."`
 	AllowedDomains  []string `json:"allowed_domains,omitempty" jsonschema:"If set, reject any URL whose host is not in the list. Maps to OpenAI filters.allowed_domains."`
 	ExcludedDomains []string `json:"excluded_domains,omitempty" jsonschema:"If set, reject any URL whose host is in the list or is a subdomain of a listed domain."`
-	MaxContentChars int      `json:"max_content_chars,omitempty" jsonschema:"Maximum Unicode code points returned per fetched page (1-200000). Defaults to 50000 if omitted or set to 0."`
+	MaxContentChars int      `json:"max_content_chars,omitempty" jsonschema:"Maximum Unicode code points returned per fetched page. Omit or set to 0 for the default (50000); set to -1 for no truncation limit."`
 }
 
 type FetchResult struct {
@@ -234,11 +234,8 @@ func newFetchHandler(svc *tools.Service, cfg *config.Config, httpReq *http.Reque
 		if len(args.URLs) > tools.MaxFetchURLs {
 			return nil, FetchResult{}, fmt.Errorf("'urls' must contain at most %d entries", tools.MaxFetchURLs)
 		}
-		if args.MaxContentChars < 0 {
-			return nil, FetchResult{}, fmt.Errorf("'max_content_chars' must be non-negative; use 0 to apply the default")
-		}
-		if args.MaxContentChars > fetch.MaxFetchContentLength {
-			return nil, FetchResult{}, fmt.Errorf("'max_content_chars' must not exceed %d", fetch.MaxFetchContentLength)
+		if args.MaxContentChars < fetch.NoContentLengthLimit {
+			return nil, FetchResult{}, fmt.Errorf("'max_content_chars' must be positive, 0 for default, or %d for no limit", fetch.NoContentLengthLimit)
 		}
 
 		injectionEnabled, injectionFailClosed, err := resolveInjectionPolicy(httpReq, cfg.EnableFetchInjectionCheck, cfg.InjectionCheckFailClosed)

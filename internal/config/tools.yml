@@ -26,5 +26,5 @@ tools:
       Fetch one or more web pages and return the rendered markdown content
       for deeper reading after search. Accepted arguments: urls (required,
       []string, max 20); allowed_domains ([]string); excluded_domains
-      ([]string); max_content_chars (int, 1-200000, default 50000). Unknown
+      ([]string); max_content_chars (int, default 50000, -1 for no limit). Unknown
       arguments are silently ignored.
