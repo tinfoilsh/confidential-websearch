@@ -14,8 +14,8 @@ func TestLoadToolDescriptions(t *testing.T) {
 	if !strings.Contains(descriptions.Search, "query") {
 		t.Errorf("search description missing 'query' argument hint, got %q", descriptions.Search)
 	}
-	if !strings.Contains(descriptions.Search, "max_age_hours") {
-		t.Errorf("search description missing 'max_age_hours' argument hint")
+	if strings.Contains(descriptions.Search, "max_age_hours") {
+		t.Error("search must not offer live crawling")
 	}
 	if !strings.Contains(descriptions.Fetch, "urls") {
 		t.Errorf("fetch description missing 'urls' argument hint, got %q", descriptions.Fetch)

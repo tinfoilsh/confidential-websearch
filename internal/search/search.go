@@ -54,10 +54,6 @@ type Options struct {
 	Category             Category
 	StartPublishedDate   string
 	EndPublishedDate     string
-	// MaxAgeHours controls Exa's livecrawl cache. Nil = Exa default (livecrawl
-	// only when no cache exists); pointer to 0 = force livecrawl every time;
-	// pointer to -1 = never livecrawl (cache-only).
-	MaxAgeHours *int
 }
 
 // Provider defines the interface for search providers

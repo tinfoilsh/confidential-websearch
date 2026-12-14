@@ -64,7 +64,6 @@ type SearchArgs struct {
 	Category            string   `json:"category,omitempty" jsonschema:"Restrict results to one of: 'company', 'people', 'research paper', 'news', 'personal site', 'financial report'. Note: 'company' and 'people' disable date filters and excluded_domains."`
 	StartPublishedDate  string   `json:"start_published_date,omitempty" jsonschema:"Only include results published at or after this ISO-8601 date (e.g. '2024-01-01' or '2024-01-01T00:00:00Z')."`
 	EndPublishedDate    string   `json:"end_published_date,omitempty" jsonschema:"Only include results published at or before this ISO-8601 date."`
-	MaxAgeHours         *int     `json:"max_age_hours,omitempty" jsonschema:"Cache freshness control. 0 forces livecrawl on every result (freshest, slowest). -1 disables livecrawl (cache-only, fastest). Omit for Exa's default (livecrawl only when uncached)."`
 }
 
 type SearchResult struct {
@@ -143,7 +142,6 @@ func newSearchHandler(svc *tools.Service, cfg *config.Config, httpReq *http.Requ
 			Category:              category,
 			StartPublishedDate:    startPublishedDate,
 			EndPublishedDate:      endPublishedDate,
-			MaxAgeHours:           args.MaxAgeHours,
 		})
 		if err != nil {
 			return &mcp.CallToolResult{

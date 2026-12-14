@@ -56,7 +56,6 @@ type Options struct {
 	Category              search.Category
 	StartPublishedDate    string
 	EndPublishedDate      string
-	MaxAgeHours           *int
 }
 
 type SearchOutcome struct {
@@ -137,7 +136,6 @@ func (s *Service) Search(ctx context.Context, query string, opts Options) (Searc
 		Category:             opts.Category,
 		StartPublishedDate:   opts.StartPublishedDate,
 		EndPublishedDate:     opts.EndPublishedDate,
-		MaxAgeHours:          opts.MaxAgeHours,
 	})
 	if err != nil {
 		return outcome, err

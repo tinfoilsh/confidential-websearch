@@ -1,6 +1,6 @@
 # Confidential Web Search
 
-Tinfoil's web search server runs inside a secure enclave and exposes two MCP tools: `search` uses Exa, and `fetch` retrieves live pages as Markdown through [Context.dev with zero data retention](https://docs.context.dev/optimization/zero-data-retention). The model router calls it to power built-in web search; MCP clients can also call it directly.
+Tinfoil's web search server runs inside a secure enclave and exposes two MCP tools: `search` uses [Exa Lite](https://exa.ai/docs/search/quickstart#lite) for index-only results, and `fetch` retrieves live pages as Markdown through [Context.dev with zero data retention](https://docs.context.dev/optimization/zero-data-retention). The model router calls it to power built-in web search; MCP clients can also call it directly.
 
 Client-facing behavior (tool arguments, response shapes, PII masking, prompt-injection screening, safety headers, and limits) is documented at [docs.tinfoil.sh](https://docs.tinfoil.sh):
 
