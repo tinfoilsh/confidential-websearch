@@ -40,5 +40,6 @@ jobs:
       - name: Run integration tests
         env:
           EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
+          CONTEXT_DEV_API_KEY: ${{ secrets.CONTEXT_DEV_API_KEY }}
           TINFOIL_API_KEY: ${{ secrets.TINFOIL_API_KEY }}
         run: go test -v -tags=integration -timeout 10m ./...

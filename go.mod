@@ -3,6 +3,7 @@ module github.com/tinfoilsh/confidential-websearch
 go 1.27.3
 
 require (
+	github.com/context-dot-dev/context-go-sdk/v2 v2.56.0
 	github.com/google/jsonschema-go v0.4.2
 	github.com/google/uuid v1.6.0
 	github.com/modelcontextprotocol/go-sdk v1.5.0

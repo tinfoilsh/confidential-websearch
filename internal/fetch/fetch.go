@@ -81,7 +81,10 @@ type exaContentsResult struct {
 
 // FetchURLs fetches the contents of the given URLs in a single batched call.
 func (f *Fetcher) FetchURLs(ctx context.Context, urls []string) []FetchedPage {
-	results := f.FetchURLResults(ctx, urls)
+	return CompletedPages(f.FetchURLResults(ctx, urls))
+}
+
+func CompletedPages(results []URLResult) []FetchedPage {
 	pages := make([]FetchedPage, 0, len(results))
 	for _, result := range results {
 		if result.Status != FetchStatusCompleted || result.Content == "" {

@@ -6,19 +6,19 @@ Run the unit tests:
 go test -race ./...
 ```
 
-Run the Exa integration tests:
+Run the search and fetch integration tests with a ZDR-enabled Context.dev key:
 
 ```bash
-EXA_API_KEY=... go test -tags=integration -timeout 10m ./...
+EXA_API_KEY=... CONTEXT_DEV_API_KEY=... go test -tags=integration -timeout 10m ./...
 ```
 
-Start the server with deterministic fixtures instead of Exa. Logs are enabled only in this mode; add `-v` for debug logs:
+Start the server with deterministic fixtures instead of live requests. Logs are enabled only in this mode; add `-v` for debug logs:
 
 ```bash
 LOCAL_TEST_MODE=1 LISTEN_ADDR=127.0.0.1:8091 go run ./cmd/websearch-mcp
 ```
 
-Start the server against Exa with secrets from `.env` (see [.env.example](.env.example)) and the production privacy filter:
+Start the server against Exa and Context.dev with secrets from `.env` (see [.env.example](.env.example)) and the production privacy filter:
 
 ```bash
 set -a && . ./.env && set +a

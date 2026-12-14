@@ -77,6 +77,9 @@ func main() {
 		if cfg.TinfoilAPIKey == "" {
 			log.Fatal("TINFOIL_API_KEY is required")
 		}
+		if strings.TrimSpace(cfg.ContextDevAPIKey) == "" {
+			log.Fatal("CONTEXT_DEV_API_KEY is required")
+		}
 		client, err := tinfoil.NewClientWithOptions(
 			tinfoil.WithTransport(tinfoil.TransportTLS),
 			tinfoil.WithOpenAIOptions(option.WithAPIKey(cfg.TinfoilAPIKey)),
@@ -92,7 +95,7 @@ func main() {
 			log.Fatalf("Failed to create search provider: %v", err)
 		}
 
-		fetcher := fetch.NewFetcher(cfg.ExaAPIKey)
+		fetcher := fetch.NewContextDevFetcher(cfg.ContextDevAPIKey)
 
 		injectionClient := safeguard.NewPromptInjectionClient(client, cfg.SafeguardModel)
 
