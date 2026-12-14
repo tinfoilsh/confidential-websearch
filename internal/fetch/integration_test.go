@@ -13,9 +13,10 @@ func TestContextDevFetchIntegration(t *testing.T) {
 	if key == "" {
 		t.Skip("CONTEXT_DEV_API_KEY not set")
 	}
-	const target = "https://example.com/"
+	const target = "https://docs.tinfoil.sh/guides/web-search"
+	const expectedContent = "web_search_options"
 	pages := NewContextDevFetcher(key).FetchURLs(t.Context(), []string{target})
-	if len(pages) != 1 || pages[0].URL != target || !strings.Contains(pages[0].Content, "Example Domain") {
-		t.Fatal("expected the example page as Markdown with confirmed ZDR")
+	if len(pages) != 1 || pages[0].URL != target || !strings.Contains(pages[0].Content, expectedContent) {
+		t.Fatal("expected the web search guide as Markdown with confirmed ZDR")
 	}
 }
