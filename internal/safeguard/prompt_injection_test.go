@@ -226,6 +226,8 @@ func TestExtractInjectionProbability_RejectsMissingOrNullProbability(t *testing.
 		{"valid score", `{"answers":[{"type":"predicate","name":"injection","probability":0.82}]}`, false, 0.82},
 		{"missing probability", `{"answers":[{"type":"predicate","name":"injection"}]}`, true, 0},
 		{"null probability", `{"answers":[{"type":"predicate","name":"injection","probability":null}]}`, true, 0},
+		{"negative probability", `{"answers":[{"type":"predicate","name":"injection","probability":-0.5}]}`, true, 0},
+		{"probability above one", `{"answers":[{"type":"predicate","name":"injection","probability":1.5}]}`, true, 0},
 		{"wrong type", `{"answers":[{"type":"refusal","name":"injection"}]}`, true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

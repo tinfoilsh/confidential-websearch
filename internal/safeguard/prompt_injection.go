@@ -188,7 +188,7 @@ func extractInjectionProbability(answers []openai.DecisionAnswerUnion) (float64,
 			return 0, fmt.Errorf("decision model returned a %q answer", answer.Type)
 		}
 		predicate := answer.AsPredicate()
-		if !predicate.JSON.Probability.Valid() || math.IsNaN(predicate.Probability) || math.IsInf(predicate.Probability, 0) {
+		if !predicate.JSON.Probability.Valid() || math.IsNaN(predicate.Probability) || predicate.Probability < 0 || predicate.Probability > 1 {
 			return 0, errors.New("decision model returned an invalid probability")
 		}
 		return predicate.Probability, nil
