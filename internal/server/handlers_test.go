@@ -764,6 +764,21 @@ func TestFetchHandler_PreservesPerURLResultsInOrder(t *testing.T) {
 	}
 }
 
+// connectTestSession connects an in-memory MCP client to server and closes
+// the session when the test ends.
+func connectTestSession(t *testing.T, server *mcp.Server) *mcp.ClientSession {
+	t.Helper()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v1"}, nil)
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	go server.Connect(context.Background(), serverTransport, nil)
+	session, err := client.Connect(context.Background(), clientTransport, nil)
+	if err != nil {
+		t.Fatalf("failed to connect: %v", err)
+	}
+	t.Cleanup(func() { session.Close() })
+	return session
+}
+
 func TestMCPServer_ToolDiscovery(t *testing.T) {
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:    "test-websearch",
@@ -784,16 +799,7 @@ func TestMCPServer_ToolDiscovery(t *testing.T) {
 		Description: "Fetch web pages",
 	}, newFetchHandler(svc, cfg, nil))
 
-	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v1"}, nil)
-	clientTransport, serverTransport := mcp.NewInMemoryTransports()
-
-	go server.Connect(context.Background(), serverTransport, nil)
-
-	session, err := client.Connect(context.Background(), clientTransport, nil)
-	if err != nil {
-		t.Fatalf("failed to connect: %v", err)
-	}
-	defer session.Close()
+	session := connectTestSession(t, server)
 
 	result, err := session.ListTools(context.Background(), &mcp.ListToolsParams{})
 	if err != nil {
@@ -832,16 +838,7 @@ func TestMCPServer_SearchToolCall(t *testing.T) {
 	svc := tools.NewService(searcher, nil, nil, nil)
 
 	server := NewMCPServer(svc, cfg, config.ToolDescriptions{}, nil, "test", nil)
-	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v1"}, nil)
-	clientTransport, serverTransport := mcp.NewInMemoryTransports()
-
-	go server.Connect(context.Background(), serverTransport, nil)
-
-	session, err := client.Connect(context.Background(), clientTransport, nil)
-	if err != nil {
-		t.Fatalf("failed to connect: %v", err)
-	}
-	defer session.Close()
+	session := connectTestSession(t, server)
 
 	// The fixture describes the caller's expectations. MCP accepts type and
 	// max_age_hours but ignores both, so the provider always gets the same options.
@@ -910,14 +907,7 @@ func TestMCPServer_SearchToolCall(t *testing.T) {
 func TestMCPServer_SearchIgnoresArgumentsInAnotherCase(t *testing.T) {
 	searcher := &mockSearchProvider{results: []search.Result{{Title: "Go", URL: "https://go.dev"}}}
 	server := NewMCPServer(tools.NewService(searcher, nil, nil, nil), &config.Config{}, config.ToolDescriptions{}, nil, "test", nil)
-	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v1"}, nil)
-	clientTransport, serverTransport := mcp.NewInMemoryTransports()
-	go server.Connect(context.Background(), serverTransport, nil)
-	session, err := client.Connect(context.Background(), clientTransport, nil)
-	if err != nil {
-		t.Fatalf("failed to connect: %v", err)
-	}
-	defer session.Close()
+	session := connectTestSession(t, server)
 
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
 		Name:      "search",
@@ -939,14 +929,7 @@ func TestMCPServer_FetchListsIgnoredArguments(t *testing.T) {
 		results: []fetch.URLResult{{URL: "https://example.com/a", Status: fetch.FetchStatusCompleted, Content: "# A"}},
 	}, nil, nil)
 	server := NewMCPServer(svc, &config.Config{}, config.ToolDescriptions{}, nil, "test", nil)
-	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v1"}, nil)
-	clientTransport, serverTransport := mcp.NewInMemoryTransports()
-	go server.Connect(context.Background(), serverTransport, nil)
-	session, err := client.Connect(context.Background(), clientTransport, nil)
-	if err != nil {
-		t.Fatalf("failed to connect: %v", err)
-	}
-	defer session.Close()
+	session := connectTestSession(t, server)
 
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
 		Name:      "fetch",
