@@ -514,6 +514,9 @@ func TestSearch_InjectionInAnyReturnedFieldIsBlocked(t *testing.T) {
 			if len(outcome.Results) != 1 || outcome.Results[0].URL != "https://example.com/good" {
 				t.Fatalf("expected the result with an injection in its %s to be dropped, got %+v", tc.field, outcome.Results)
 			}
+			if outcome.Results[0].InjectionCheck != safeguard.InjectionStatusPassed {
+				t.Fatalf("expected remaining result to be passed, got %+v", outcome.Results[0])
+			}
 			want := safeguard.PromptInjectionSummary{Status: safeguard.InjectionStatusPassed, Passed: 1, Blocked: 1}
 			if outcome.PromptInjection != want {
 				t.Fatalf("summary = %+v, want %+v", outcome.PromptInjection, want)
