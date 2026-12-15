@@ -317,15 +317,18 @@ func screenItems(ctx context.Context, checker SafeguardChecker, enabled, failClo
 	}, nil
 }
 
+// searchScreeningText is every free-text field a search result returns, so a
+// result that passes screening carries no text the classifier did not read.
+// The published date is not here because the provider client keeps it only
+// when it parses as a date.
 func searchScreeningText(result search.Result) string {
-	title := strings.TrimSpace(result.Title)
-	if title == "" {
-		return result.Content
+	fields := make([]string, 0, 5)
+	for _, field := range []string{result.Title, result.URL, result.Author, result.Favicon, result.Content} {
+		if field = strings.TrimSpace(field); field != "" {
+			fields = append(fields, field)
+		}
 	}
-	if result.Content == "" {
-		return title
-	}
-	return title + "\n" + result.Content
+	return strings.Join(fields, "\n")
 }
 
 func filterSearchResults(ctx context.Context, checker SafeguardChecker, enabled, failClosed bool, results []search.Result) ([]search.Result, safeguard.PromptInjectionSummary, error) {
