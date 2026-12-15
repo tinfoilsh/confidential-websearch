@@ -4,7 +4,7 @@ memory: 16384
 
 containers:
   - name: "websearch-mcp"
-    image: "ghcr.io/tinfoilsh/confidential-websearch@sha256:0000000000000000000000000000000000000000000000000000000000000000" # placeholder - populated during release
+    image: "ghcr.io/tinfoilsh/confidential-websearch@sha256:4c0e549d8982a8951a2b02cff76c2991ef545caf53f2039ffcc38a97e3b1b892" # v0.6.4
     restart: always
     networks: [web]
     env:
