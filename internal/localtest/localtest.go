@@ -91,20 +91,14 @@ func (r *CallRecorder) LastSearch() (time.Time, string, search.Options) {
 	return r.lastSearchAt, r.lastSearchQuery, r.lastSearchOpts
 }
 
-// LastFetch returns a snapshot of the most recent fetch call.
-func (r *CallRecorder) LastFetch() (time.Time, []string) {
+// LastFetch returns a snapshot of the most recent fetch call: when it was
+// made, its URLs, and the max_content_chars it passed.
+func (r *CallRecorder) LastFetch() (time.Time, []string, int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	copied := make([]string, len(r.lastFetchURLs))
 	copy(copied, r.lastFetchURLs)
-	return r.lastFetchAt, copied
-}
-
-// LastFetchMaxChars returns the max_content_chars passed to the most recent fetch call.
-func (r *CallRecorder) LastFetchMaxChars() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.lastFetchMaxChars
+	return r.lastFetchAt, copied, r.lastFetchMaxChars
 }
 
 // NewService builds a tools.Service backed by fixture search, fetch, and
