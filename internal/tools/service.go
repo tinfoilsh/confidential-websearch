@@ -31,9 +31,14 @@ const (
 	blockedContentError = "content blocked by safety filters"
 )
 
-// ErrInjectionCheckUnavailable is returned when fail-closed prompt-injection
-// screening is enabled and the classifier cannot evaluate an item.
+// ErrInjectionCheckUnavailable is returned when prompt-injection screening is
+// on and the classifier cannot evaluate an item, so nothing unscreened is
+// returned.
 var ErrInjectionCheckUnavailable = errors.New("prompt injection check unavailable")
+
+// ErrPIICheckUnavailable is returned when the PII check is on and cannot run,
+// so the query is never sent unchecked.
+var ErrPIICheckUnavailable = errors.New("PII check unavailable")
 
 type URLFetcher interface {
 	FetchURLs(ctx context.Context, urls []string) []fetch.FetchedPage
@@ -52,20 +57,19 @@ type SafeguardChecker interface {
 }
 
 type Options struct {
-	MaxResults               int
-	MaxContentCharacters     int
-	ContentMode              search.ContentMode
-	PIICheckEnabled          bool
-	PIIAuthorization         string      `json:"-"`
-	PIIUsageContext          http.Header `json:"-"`
-	InjectionCheckEnabled    bool
-	InjectionCheckFailClosed bool
-	UserLocationCountry      string
-	AllowedDomains           []string
-	ExcludedDomains          []string
-	Category                 search.Category
-	StartPublishedDate       string
-	EndPublishedDate         string
+	MaxResults            int
+	MaxContentCharacters  int
+	ContentMode           search.ContentMode
+	PIICheckEnabled       bool
+	PIIAuthorization      string      `json:"-"`
+	PIIUsageContext       http.Header `json:"-"`
+	InjectionCheckEnabled bool
+	UserLocationCountry   string
+	AllowedDomains        []string
+	ExcludedDomains       []string
+	Category              search.Category
+	StartPublishedDate    string
+	EndPublishedDate      string
 }
 
 type SearchOutcome struct {
@@ -106,12 +110,18 @@ func (s *Service) Search(ctx context.Context, query string, opts Options) (Searc
 
 	noFilterRequests := 0
 	outcome := SearchOutcome{PIIRedactions: []safeguard.PIIRedaction{}, PIIFilterRequests: &noFilterRequests}
+	if opts.InjectionCheckEnabled && s.safeguard == nil {
+		return outcome, ErrInjectionCheckUnavailable
+	}
 	searchQuery := query
-	if opts.PIICheckEnabled && s.piiRedactor != nil {
+	if opts.PIICheckEnabled {
+		if s.piiRedactor == nil {
+			return outcome, ErrPIICheckUnavailable
+		}
 		redaction, err := s.piiRedactor.Redact(ctx, query, opts.PIIAuthorization, opts.PIIUsageContext)
 		outcome.PIIFilterRequests = redaction.BillableRequests
 		if err != nil {
-			return outcome, fmt.Errorf("PII check failed: %w", err)
+			return outcome, fmt.Errorf("%w: %w", ErrPIICheckUnavailable, err)
 		}
 		searchQuery = redaction.Text
 		outcome.PIIChecked = true
@@ -119,17 +129,10 @@ func (s *Service) Search(ctx context.Context, query string, opts Options) (Searc
 		outcome.RedactedQuery = &searchQuery
 		outcome.PIIRedactions = append(outcome.PIIRedactions, redaction.Redactions...)
 		if strings.TrimSpace(searchQuery) == "" {
-			if opts.InjectionCheckFailClosed && (!opts.InjectionCheckEnabled || s.safeguard == nil) {
-				return outcome, ErrInjectionCheckUnavailable
-			}
 			outcome.Results = []search.Result{}
-			outcome.PromptInjection = safeguard.SummarizeInjectionChecks(opts.InjectionCheckEnabled && s.safeguard != nil, 0, 0, 0)
+			outcome.PromptInjection = safeguard.SummarizeInjectionChecks(opts.InjectionCheckEnabled, 0, 0)
 			return outcome, nil
 		}
-	}
-
-	if opts.InjectionCheckFailClosed && (!opts.InjectionCheckEnabled || s.safeguard == nil) {
-		return outcome, ErrInjectionCheckUnavailable
 	}
 
 	maxResults := opts.MaxResults
@@ -168,7 +171,7 @@ func (s *Service) Search(ctx context.Context, query string, opts Options) (Searc
 		results = results[:maxResults]
 	}
 
-	filtered, summary, err := filterSearchResults(ctx, s.safeguard, opts.InjectionCheckEnabled, opts.InjectionCheckFailClosed, results)
+	filtered, summary, err := filterSearchResults(ctx, s.safeguard, opts.InjectionCheckEnabled, results)
 	if err != nil {
 		return outcome, err
 	}
@@ -190,12 +193,12 @@ func (s *Service) Fetch(ctx context.Context, urls []string, opts Options) []fetc
 }
 
 func (s *Service) FetchDetailed(ctx context.Context, urls []string, opts Options) (FetchOutcome, error) {
-	if opts.InjectionCheckFailClosed && (!opts.InjectionCheckEnabled || s.safeguard == nil) {
+	if opts.InjectionCheckEnabled && s.safeguard == nil {
 		return FetchOutcome{}, ErrInjectionCheckUnavailable
 	}
 	if len(urls) == 0 || s.fetcher == nil {
 		return FetchOutcome{
-			PromptInjection: safeguard.SummarizeInjectionChecks(opts.InjectionCheckEnabled && s.safeguard != nil, 0, 0, 0),
+			PromptInjection: safeguard.SummarizeInjectionChecks(opts.InjectionCheckEnabled, 0, 0),
 		}, nil
 	}
 	if len(urls) > MaxFetchURLs {
@@ -253,7 +256,7 @@ func (s *Service) FetchDetailed(ctx context.Context, urls []string, opts Options
 		}
 	}
 
-	filtered, summary, err := filterFetchResults(ctx, s.safeguard, opts.InjectionCheckEnabled, opts.InjectionCheckFailClosed, results)
+	filtered, summary, err := filterFetchResults(ctx, s.safeguard, opts.InjectionCheckEnabled, results)
 	if err != nil {
 		return FetchOutcome{}, err
 	}
@@ -269,39 +272,33 @@ type screenOutcome struct {
 	summary  safeguard.PromptInjectionSummary
 }
 
-func screenItems(ctx context.Context, checker SafeguardChecker, enabled, failClosed bool, items []string) (screenOutcome, error) {
-	if failClosed && (!enabled || checker == nil) {
-		return screenOutcome{}, ErrInjectionCheckUnavailable
-	}
-	if !enabled || checker == nil {
+func screenItems(ctx context.Context, checker SafeguardChecker, enabled bool, items []string) (screenOutcome, error) {
+	if !enabled {
 		statuses := make([]string, len(items))
 		for i := range statuses {
 			statuses[i] = safeguard.InjectionStatusDisabled
 		}
 		return screenOutcome{
 			statuses: statuses,
-			summary:  safeguard.SummarizeInjectionChecks(false, 0, 0, 0),
+			summary:  safeguard.SummarizeInjectionChecks(false, 0, 0),
 		}, nil
+	}
+	if checker == nil {
+		return screenOutcome{}, ErrInjectionCheckUnavailable
 	}
 	if len(items) == 0 {
 		return screenOutcome{
-			summary: safeguard.SummarizeInjectionChecks(true, 0, 0, 0),
+			summary: safeguard.SummarizeInjectionChecks(true, 0, 0),
 		}, nil
 	}
 
 	checks := safeguard.CheckItems(ctx, checker, items)
 	statuses := make([]string, len(items))
-	var passed, blocked, unchecked int
+	var passed, blocked int
 	for i, check := range checks {
 		if check.Err != nil {
-			if failClosed {
-				log.Warn("prompt injection safeguard unavailable; failing closed")
-				return screenOutcome{}, ErrInjectionCheckUnavailable
-			}
-			log.Warn("prompt injection safeguard unavailable; keeping unchecked item")
-			statuses[i] = safeguard.InjectionStatusUnchecked
-			unchecked++
-			continue
+			log.Warn("prompt injection safeguard unavailable; failing closed")
+			return screenOutcome{}, ErrInjectionCheckUnavailable
 		}
 		if check.Violation {
 			statuses[i] = safeguard.InjectionStatusBlocked
@@ -313,7 +310,7 @@ func screenItems(ctx context.Context, checker SafeguardChecker, enabled, failClo
 	}
 	return screenOutcome{
 		statuses: statuses,
-		summary:  safeguard.SummarizeInjectionChecks(true, passed, blocked, unchecked),
+		summary:  safeguard.SummarizeInjectionChecks(true, passed, blocked),
 	}, nil
 }
 
@@ -331,13 +328,13 @@ func searchScreeningText(result search.Result) string {
 	return strings.Join(fields, "\n")
 }
 
-func filterSearchResults(ctx context.Context, checker SafeguardChecker, enabled, failClosed bool, results []search.Result) ([]search.Result, safeguard.PromptInjectionSummary, error) {
+func filterSearchResults(ctx context.Context, checker SafeguardChecker, enabled bool, results []search.Result) ([]search.Result, safeguard.PromptInjectionSummary, error) {
 	contents := make([]string, len(results))
 	for i, result := range results {
 		contents[i] = searchScreeningText(result)
 	}
 
-	screened, err := screenItems(ctx, checker, enabled, failClosed, contents)
+	screened, err := screenItems(ctx, checker, enabled, contents)
 	if err != nil {
 		return nil, safeguard.PromptInjectionSummary{}, err
 	}
@@ -353,7 +350,7 @@ func filterSearchResults(ctx context.Context, checker SafeguardChecker, enabled,
 	return filtered, screened.summary, nil
 }
 
-func filterFetchResults(ctx context.Context, checker SafeguardChecker, enabled, failClosed bool, results []fetch.URLResult) ([]fetch.URLResult, safeguard.PromptInjectionSummary, error) {
+func filterFetchResults(ctx context.Context, checker SafeguardChecker, enabled bool, results []fetch.URLResult) ([]fetch.URLResult, safeguard.PromptInjectionSummary, error) {
 	indexes := make([]int, 0, len(results))
 	contents := make([]string, 0, len(results))
 	filtered := make([]fetch.URLResult, len(results))
@@ -367,7 +364,7 @@ func filterFetchResults(ctx context.Context, checker SafeguardChecker, enabled, 
 		contents = append(contents, result.Content)
 	}
 
-	screened, err := screenItems(ctx, checker, enabled, failClosed, contents)
+	screened, err := screenItems(ctx, checker, enabled, contents)
 	if err != nil {
 		return nil, safeguard.PromptInjectionSummary{}, err
 	}

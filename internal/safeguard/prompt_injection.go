@@ -15,41 +15,31 @@ import (
 )
 
 const (
-	InjectionStatusPassed      = "passed"
-	InjectionStatusPartial     = "partial"
-	InjectionStatusBlocked     = "blocked"
-	InjectionStatusUnchecked   = "unchecked"
-	InjectionStatusUnavailable = "unavailable"
-	InjectionStatusDisabled    = "disabled"
+	InjectionStatusPassed   = "passed"
+	InjectionStatusBlocked  = "blocked"
+	InjectionStatusDisabled = "disabled"
 )
 
 // PromptInjectionSummary summarizes prompt-injection screening across a tool call.
 type PromptInjectionSummary struct {
-	Status    string `json:"status"`
-	Passed    int    `json:"passed"`
-	Blocked   int    `json:"blocked"`
-	Unchecked int    `json:"unchecked"`
+	Status  string `json:"status"`
+	Passed  int    `json:"passed"`
+	Blocked int    `json:"blocked"`
 }
 
 // SummarizeInjectionChecks computes the aggregate screening status and counts.
-func SummarizeInjectionChecks(enabled bool, passed, blocked, unchecked int) PromptInjectionSummary {
+func SummarizeInjectionChecks(enabled bool, passed, blocked int) PromptInjectionSummary {
 	if !enabled {
 		return PromptInjectionSummary{Status: InjectionStatusDisabled}
 	}
 	status := InjectionStatusPassed
-	switch {
-	case unchecked > 0 && passed == 0 && blocked == 0:
-		status = InjectionStatusUnchecked
-	case unchecked > 0:
-		status = InjectionStatusPartial
-	case blocked > 0 && passed == 0:
+	if blocked > 0 && passed == 0 {
 		status = InjectionStatusBlocked
 	}
 	return PromptInjectionSummary{
-		Status:    status,
-		Passed:    passed,
-		Blocked:   blocked,
-		Unchecked: unchecked,
+		Status:  status,
+		Passed:  passed,
+		Blocked: blocked,
 	}
 }
 

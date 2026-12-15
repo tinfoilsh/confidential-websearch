@@ -24,16 +24,15 @@ import (
 // to its env-driven defaults, so self-hosted deployments keep working without
 // the router in front of them.
 const (
-	headerPIICheck              = "X-Tinfoil-Tool-PII-Check"
-	headerInjectionCheck        = "X-Tinfoil-Tool-Injection-Check"
-	headerInjectionFailClosed   = "X-Tinfoil-Tool-Injection-Fail-Closed"
-	searchProviderError         = "search provider unavailable; retry after a short delay"
-	injectionUnavailableError   = "prompt injection check unavailable"
-	invalidInjectionPolicyError = "invalid prompt-injection check policy"
-	errorCodeField              = "error_code"
-	errorCodeInjectionUnavail   = "injection_check_unavailable"
-	errorCodeInvalidPolicy      = "invalid_injection_policy"
-	piiFilterRequestsField      = "pii_filter_requests"
+	headerPIICheck            = "X-Tinfoil-Tool-PII-Check"
+	headerInjectionCheck      = "X-Tinfoil-Tool-Injection-Check"
+	searchProviderError       = "search provider unavailable; retry after a short delay"
+	injectionUnavailableError = "prompt injection check unavailable"
+	piiUnavailableError       = "PII check unavailable"
+	errorCodeField            = "error_code"
+	errorCodeInjectionUnavail = "injection_check_unavailable"
+	errorCodePIIUnavail       = "pii_check_unavailable"
+	piiFilterRequestsField    = "pii_filter_requests"
 )
 
 // resolveSafetyFlag picks between a per-request header override and the
@@ -58,36 +57,6 @@ func resolveSafetyFlag(req *http.Request, header string, fallback bool) bool {
 	default:
 		return fallback
 	}
-}
-
-func resolveStrictBoolHeader(req *http.Request, header string, fallback bool) (bool, error) {
-	if req == nil {
-		return fallback, nil
-	}
-	value := strings.TrimSpace(req.Header.Get(header))
-	if value == "" {
-		return fallback, nil
-	}
-	switch strings.ToLower(value) {
-	case "true", "1":
-		return true, nil
-	case "false", "0":
-		return false, nil
-	default:
-		return false, fmt.Errorf("invalid %s header value %q: expected true, false, 1, or 0", header, value)
-	}
-}
-
-func resolveInjectionPolicy(req *http.Request, defaultEnabled, defaultFailClosed bool) (bool, bool, error) {
-	enabled := resolveSafetyFlag(req, headerInjectionCheck, defaultEnabled)
-	failClosed, err := resolveStrictBoolHeader(req, headerInjectionFailClosed, defaultFailClosed)
-	if err != nil {
-		return false, false, err
-	}
-	if failClosed && !enabled {
-		return false, false, fmt.Errorf("%s requires prompt-injection screening to be enabled", headerInjectionFailClosed)
-	}
-	return enabled, failClosed, nil
 }
 
 type SearchArgs struct {
@@ -163,39 +132,25 @@ func newSearchHandler(svc *tools.Service, cfg *config.Config, httpReq *http.Requ
 			return nil, SearchResult{}, err
 		}
 
-		injectionEnabled, injectionFailClosed, err := resolveInjectionPolicy(httpReq, cfg.EnableSearchInjectionCheck, cfg.InjectionCheckFailClosed)
-		if err != nil {
-			noFilterRequests := 0
-			return &mcp.CallToolResult{
-				IsError: true,
-				Content: []mcp.Content{&mcp.TextContent{Text: invalidInjectionPolicyError}},
-				StructuredContent: map[string]any{
-					errorCodeField:         errorCodeInvalidPolicy,
-					piiFilterRequestsField: &noFilterRequests,
-				},
-			}, SearchResult{}, nil
-		}
-
 		authorization := ""
 		if httpReq != nil {
 			authorization = httpReq.Header.Get("Authorization")
 		}
 		piiUsageContext, _ := ctx.Value(piiUsageContextKey{}).(http.Header)
 		outcome, err := svc.Search(ctx, args.Query, tools.Options{
-			MaxResults:               args.MaxResults,
-			MaxContentCharacters:     args.MaxContentChars,
-			ContentMode:              contentMode,
-			PIICheckEnabled:          resolveSafetyFlag(httpReq, headerPIICheck, cfg.EnablePIICheck),
-			PIIAuthorization:         authorization,
-			PIIUsageContext:          piiUsageContext,
-			InjectionCheckEnabled:    injectionEnabled,
-			InjectionCheckFailClosed: injectionFailClosed,
-			UserLocationCountry:      strings.ToUpper(strings.TrimSpace(args.UserLocationCountry)),
-			AllowedDomains:           normalizeDomains(args.AllowedDomains),
-			ExcludedDomains:          excludedDomains,
-			Category:                 category,
-			StartPublishedDate:       startPublishedDate,
-			EndPublishedDate:         endPublishedDate,
+			MaxResults:            args.MaxResults,
+			MaxContentCharacters:  args.MaxContentChars,
+			ContentMode:           contentMode,
+			PIICheckEnabled:       resolveSafetyFlag(httpReq, headerPIICheck, cfg.EnablePIICheck),
+			PIIAuthorization:      authorization,
+			PIIUsageContext:       piiUsageContext,
+			InjectionCheckEnabled: resolveSafetyFlag(httpReq, headerInjectionCheck, cfg.EnableSearchInjectionCheck),
+			UserLocationCountry:   strings.ToUpper(strings.TrimSpace(args.UserLocationCountry)),
+			AllowedDomains:        normalizeDomains(args.AllowedDomains),
+			ExcludedDomains:       excludedDomains,
+			Category:              category,
+			StartPublishedDate:    startPublishedDate,
+			EndPublishedDate:      endPublishedDate,
 		})
 		if err != nil {
 			if errors.Is(err, tools.ErrInjectionCheckUnavailable) {
@@ -204,6 +159,16 @@ func newSearchHandler(svc *tools.Service, cfg *config.Config, httpReq *http.Requ
 					Content: []mcp.Content{&mcp.TextContent{Text: injectionUnavailableError}},
 					StructuredContent: map[string]any{
 						errorCodeField:         errorCodeInjectionUnavail,
+						piiFilterRequestsField: outcome.PIIFilterRequests,
+					},
+				}, SearchResult{}, nil
+			}
+			if errors.Is(err, tools.ErrPIICheckUnavailable) {
+				return &mcp.CallToolResult{
+					IsError: true,
+					Content: []mcp.Content{&mcp.TextContent{Text: piiUnavailableError}},
+					StructuredContent: map[string]any{
+						errorCodeField:         errorCodePIIUnavail,
 						piiFilterRequestsField: outcome.PIIFilterRequests,
 					},
 				}, SearchResult{}, nil
@@ -238,28 +203,19 @@ func newFetchHandler(svc *tools.Service, cfg *config.Config, httpReq *http.Reque
 			return nil, FetchResult{}, fmt.Errorf("'max_content_chars' must be positive, 0 for default, or %d for no limit", fetch.NoContentLengthLimit)
 		}
 
-		injectionEnabled, injectionFailClosed, err := resolveInjectionPolicy(httpReq, cfg.EnableFetchInjectionCheck, cfg.InjectionCheckFailClosed)
-		if err != nil {
-			return &mcp.CallToolResult{
-				IsError:           true,
-				Content:           []mcp.Content{&mcp.TextContent{Text: invalidInjectionPolicyError}},
-				StructuredContent: map[string]any{errorCodeField: errorCodeInvalidPolicy},
-			}, FetchResult{}, nil
-		}
-
+		injectionEnabled := resolveSafetyFlag(httpReq, headerInjectionCheck, cfg.EnableFetchInjectionCheck)
 		urls, rejected := splitAllowedURLs(args.URLs, normalizeDomains(args.AllowedDomains), normalizeDomains(args.ExcludedDomains))
 		if len(urls) == 0 {
 			return nil, FetchResult{
 				Results:         rejected,
-				PromptInjection: safeguard.SummarizeInjectionChecks(injectionEnabled, 0, 0, 0),
+				PromptInjection: safeguard.SummarizeInjectionChecks(injectionEnabled, 0, 0),
 			}, nil
 		}
 
 		outcome, err := svc.FetchDetailed(ctx, urls, tools.Options{
-			MaxContentCharacters:     args.MaxContentChars,
-			PIICheckEnabled:          false,
-			InjectionCheckEnabled:    injectionEnabled,
-			InjectionCheckFailClosed: injectionFailClosed,
+			MaxContentCharacters:  args.MaxContentChars,
+			PIICheckEnabled:       false,
+			InjectionCheckEnabled: injectionEnabled,
 		})
 		if err != nil {
 			if errors.Is(err, tools.ErrInjectionCheckUnavailable) {

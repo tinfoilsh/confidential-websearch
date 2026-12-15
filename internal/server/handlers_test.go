@@ -924,7 +924,7 @@ func TestMCPHTTP_PIIRedactionMetadata(t *testing.T) {
 		{name: "no masks still reports check", header: "true", query: "John Smith hiking trails", redacted: "John Smith hiking trails", checked: true},
 		{name: "entire query removed", header: "true", query: email, masked: true, checked: true},
 		{name: "only whitespace remains", header: "true", query: email, redacted: " ", masked: true, checked: true},
-		{name: "missing local redactor is not checked", header: "true", query: query, unconfigured: true},
+		{name: "missing local redactor fails the search", header: "true", query: query, unconfigured: true, fail: true},
 		{name: "failure stops provider without exposing details", header: "true", query: query, fail: true},
 	}
 	for _, tc := range tests {
@@ -984,10 +984,14 @@ func TestMCPHTTP_PIIRedactionMetadata(t *testing.T) {
 				t.Fatalf("response echoed sensitive text: %s", response.Body.String())
 			}
 			if tc.fail {
-				if searcher.lastQuery != "" || redactor.calls != 1 {
+				wantCalls := 1
+				if tc.unconfigured {
+					wantCalls = 0
+				}
+				if searcher.lastQuery != "" || redactor.calls != wantCalls {
 					t.Fatal("PII failure must stop search after running the check")
 				}
-				if len(result.Content) != 1 || result.Content[0].(*mcp.TextContent).Text != searchProviderError {
+				if len(result.Content) != 1 || result.Content[0].(*mcp.TextContent).Text != piiUnavailableError {
 					t.Fatalf("expected sanitized tool error, got %+v", result.Content)
 				}
 				return
@@ -1092,106 +1096,91 @@ func TestMCPHTTP_FetchAppliesExcludedDomains(t *testing.T) {
 	}
 }
 
-func TestMCPHTTP_InjectionFailClosedAndPolicyValidation(t *testing.T) {
+func TestMCPHTTP_ChecksThatAreOnFailClosed(t *testing.T) {
 	const targetURL = "https://example.org/page"
 	count := 1
 	searcher := &mockSearchProvider{results: []search.Result{{Title: "Secret", URL: targetURL, Content: "sensitive-unchecked-text"}}}
 	fetcher := &mockFetcher{results: []fetch.URLResult{{URL: targetURL, Status: fetch.FetchStatusCompleted, Content: "sensitive-unchecked-text"}}}
-	redactor := &receiptRedactor{result: safeguard.PIIRedactionResult{Text: "query", BillableRequests: &count}}
-	svc := tools.NewService(searcher, fetcher, &mockSafeguard{err: errors.New("classifier down")}, redactor)
 	cfg := &config.Config{EnablePIICheck: true, EnableSearchInjectionCheck: true, EnableFetchInjectionCheck: true}
-	handler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
-		return NewMCPServer(svc, cfg, config.ToolDescriptions{}, nil, "test", r)
-	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 
-	callMCP := func(tool string, args map[string]any, headers map[string]string) (mcp.CallToolResult, string) {
-		t.Helper()
-		body, err := json.Marshal(map[string]any{
-			"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-			"params": map[string]any{"name": tool, "arguments": args},
-		})
-		if err != nil {
-			t.Fatal(err)
+	serve := func(svc *tools.Service) func(tool string, args map[string]any, headers map[string]string) (mcp.CallToolResult, string) {
+		handler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+			return NewMCPServer(svc, cfg, config.ToolDescriptions{}, nil, "test", r)
+		}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+		return func(tool string, args map[string]any, headers map[string]string) (mcp.CallToolResult, string) {
+			t.Helper()
+			body, err := json.Marshal(map[string]any{
+				"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+				"params": map[string]any{"name": tool, "arguments": args},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(string(body)))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			for k, v := range headers {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("HTTP %d: %s", rec.Code, rec.Body.String())
+			}
+			var env struct {
+				Result mcp.CallToolResult `json:"result"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+				t.Fatal(err)
+			}
+			return env.Result, rec.Body.String()
 		}
-		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(string(body)))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json, text/event-stream")
-		for k, v := range headers {
-			req.Header.Set(k, v)
-		}
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("HTTP %d: %s", rec.Code, rec.Body.String())
-		}
-		var env struct {
-			Result mcp.CallToolResult `json:"result"`
-		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
-			t.Fatal(err)
-		}
-		return env.Result, rec.Body.String()
 	}
-
-	t.Run("search fail-closed withholds results and preserves pii billing", func(t *testing.T) {
-		res, raw := callMCP("search", map[string]any{"query": "query"}, map[string]string{
-			headerInjectionFailClosed: "true",
-		})
+	failure := func(t *testing.T, res mcp.CallToolResult, raw, wantCode string) map[string]any {
+		t.Helper()
 		if !res.IsError {
 			t.Fatalf("expected IsError=true, got %s", raw)
 		}
 		if strings.Contains(raw, "sensitive-unchecked-text") {
-			t.Fatalf("unchecked content leaked in fail-closed response: %s", raw)
+			t.Fatalf("unchecked content leaked in a failed response: %s", raw)
 		}
 		sc, _ := res.StructuredContent.(map[string]any)
-		if sc[errorCodeField] != errorCodeInjectionUnavail {
-			t.Fatalf("error_code = %v, want %q", sc[errorCodeField], errorCodeInjectionUnavail)
+		if sc[errorCodeField] != wantCode {
+			t.Fatalf("error_code = %v, want %q", sc[errorCodeField], wantCode)
 		}
-		if sc[piiFilterRequestsField] != float64(1) {
+		return sc
+	}
+
+	redactor := &receiptRedactor{result: safeguard.PIIRedactionResult{Text: "query", BillableRequests: &count}}
+	classifierDown := serve(tools.NewService(searcher, fetcher, &mockSafeguard{err: errors.New("classifier down")}, redactor))
+
+	t.Run("a search the classifier cannot screen fails and keeps PII billing", func(t *testing.T) {
+		res, raw := classifierDown("search", map[string]any{"query": "query"}, nil)
+		if sc := failure(t, res, raw, errorCodeInjectionUnavail); sc[piiFilterRequestsField] != float64(1) {
 			t.Fatalf("pii_filter_requests = %v, want 1", sc[piiFilterRequestsField])
 		}
 	})
 
-	t.Run("fetch fail-closed withholds pages and preserves error_code", func(t *testing.T) {
-		res, raw := callMCP("fetch", map[string]any{"urls": []string{targetURL}}, map[string]string{
-			headerInjectionFailClosed: "true",
-		})
-		if !res.IsError {
-			t.Fatalf("expected IsError=true, got %s", raw)
-		}
-		if strings.Contains(raw, "sensitive-unchecked-text") {
-			t.Fatalf("unchecked content leaked in fail-closed response: %s", raw)
-		}
-		sc, _ := res.StructuredContent.(map[string]any)
-		if sc[errorCodeField] != errorCodeInjectionUnavail {
-			t.Fatalf("error_code = %v, want %q", sc[errorCodeField], errorCodeInjectionUnavail)
+	t.Run("a fetch the classifier cannot screen fails", func(t *testing.T) {
+		res, raw := classifierDown("fetch", map[string]any{"urls": []string{targetURL}}, nil)
+		failure(t, res, raw, errorCodeInjectionUnavail)
+	})
+
+	t.Run("screening turned off returns results without the classifier", func(t *testing.T) {
+		res, raw := classifierDown("fetch", map[string]any{"urls": []string{targetURL}}, map[string]string{headerInjectionCheck: "false"})
+		if res.IsError || !strings.Contains(raw, "sensitive-unchecked-text") || !strings.Contains(raw, `"status":"disabled"`) {
+			t.Fatalf("expected the page with screening reported disabled, got %s", raw)
 		}
 	})
 
-	t.Run("malformed fail-closed header is rejected rather than silently failing open", func(t *testing.T) {
-		res, raw := callMCP("fetch", map[string]any{"urls": []string{targetURL}}, map[string]string{
-			headerInjectionFailClosed: "maybe",
-		})
-		if !res.IsError {
-			t.Fatalf("expected IsError=true for malformed header, got %s", raw)
-		}
-		sc, _ := res.StructuredContent.(map[string]any)
-		if sc[errorCodeField] != errorCodeInvalidPolicy {
-			t.Fatalf("error_code = %v, want %q", sc[errorCodeField], errorCodeInvalidPolicy)
-		}
-	})
-
-	t.Run("contradictory disabled check plus fail-closed is rejected", func(t *testing.T) {
-		res, raw := callMCP("search", map[string]any{"query": "query"}, map[string]string{
-			headerInjectionCheck:      "false",
-			headerInjectionFailClosed: "true",
-		})
-		if !res.IsError {
-			t.Fatalf("expected IsError=true for contradictory headers, got %s", raw)
-		}
-		sc, _ := res.StructuredContent.(map[string]any)
-		if sc[errorCodeField] != errorCodeInvalidPolicy {
-			t.Fatalf("error_code = %v, want %q", sc[errorCodeField], errorCodeInvalidPolicy)
+	t.Run("a search the PII filter cannot check fails before reaching the provider", func(t *testing.T) {
+		failing := &receiptRedactor{err: errors.New("filter down"), result: safeguard.PIIRedactionResult{BillableRequests: &count}}
+		provider := &mockSearchProvider{results: searcher.results}
+		piiDown := serve(tools.NewService(provider, fetcher, &mockSafeguard{}, failing))
+		res, raw := piiDown("search", map[string]any{"query": "alice@example.com"}, nil)
+		failure(t, res, raw, errorCodePIIUnavail)
+		if provider.lastQuery != "" {
+			t.Fatal("an unchecked query reached the search provider")
 		}
 	})
 }
