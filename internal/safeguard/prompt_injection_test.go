@@ -6,8 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/openai/openai-go/v3"
 )
@@ -113,6 +115,61 @@ func TestCheck_GivesUpWhenSplittingCannotFitTheContext(t *testing.T) {
 	}
 	if want := int64(1<<(maxSplitDepth+1) - 1); calls.Load() != want {
 		t.Fatalf("expected %d calls before giving up, got %d", want, calls.Load())
+	}
+}
+
+func TestCheck_BoundsDecisionCallsPerPageOnly(t *testing.T) {
+	var inFlight, peak atomic.Int64
+	splitting := &PromptInjectionClient{decide: func(_ context.Context, content string) (float64, error) {
+		now := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for {
+			seen := peak.Load()
+			if now <= seen || peak.CompareAndSwap(seen, now) {
+				break
+			}
+		}
+		if len([]rune(content)) > fakeContextRunes {
+			return 0, errOverflow
+		}
+		time.Sleep(5 * time.Millisecond)
+		return 0.05, nil
+	}}
+	if _, err := splitting.Check(context.Background(), strings.Repeat("a", 40*fakeContextRunes)); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := peak.Load(); got > maxConcurrentChunkDecisions {
+		t.Fatalf("one page made %d decision calls at once, want at most %d", got, maxConcurrentChunkDecisions)
+	}
+
+	// Pages checked at the same time each have their own budget, so more of
+	// them than one page's budget all reach the decision model together.
+	pages := maxConcurrentChunkDecisions + 1
+	var arrived atomic.Int64
+	allArrived := make(chan struct{})
+	waiting := &PromptInjectionClient{decide: func(ctx context.Context, _ string) (float64, error) {
+		if arrived.Add(1) == int64(pages) {
+			close(allArrived)
+		}
+		select {
+		case <-allArrived:
+			return 0.05, nil
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	errs := make([]error, pages)
+	for i := range pages {
+		wg.Go(func() {
+			_, errs[i] = waiting.Check(ctx, "page")
+		})
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		t.Fatalf("pages checked together waited on each other: %v", err)
 	}
 }
 

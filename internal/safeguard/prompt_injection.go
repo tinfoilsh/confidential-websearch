@@ -94,7 +94,6 @@ type CheckResult struct {
 // PromptInjectionClient checks content for prompt injection with a decision model.
 type PromptInjectionClient struct {
 	decide func(ctx context.Context, content string) (float64, error)
-	slots  chan struct{}
 }
 
 // NewPromptInjectionClient creates a prompt injection checker backed by a decision model.
@@ -107,36 +106,35 @@ func NewPromptInjectionClient(tinfoil *tinfoil.Client, model string) *PromptInje
 		decide: func(ctx context.Context, content string) (float64, error) {
 			return decideInjection(ctx, tinfoil, model, question, content)
 		},
-		slots: make(chan struct{}, maxConcurrentChunkDecisions),
 	}
-}
-
-func (c *PromptInjectionClient) runDecide(ctx context.Context, content string) (float64, error) {
-	if c.slots != nil {
-		select {
-		case c.slots <- struct{}{}:
-			defer func() { <-c.slots }()
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		}
-	}
-	return c.decide(ctx, content)
 }
 
 // Check evaluates content for prompt injection and returns the result.
 func (c *PromptInjectionClient) Check(ctx context.Context, content string) (*CheckResult, error) {
-	probability, err := c.probability(ctx, content, 0)
+	slots := make(chan struct{}, maxConcurrentChunkDecisions)
+	probability, err := c.probability(ctx, content, 0, slots)
 	if err != nil {
 		return nil, err
 	}
 	return &CheckResult{Violation: probability >= InjectionThreshold, Probability: probability}, nil
 }
 
+func (c *PromptInjectionClient) runDecide(ctx context.Context, content string, slots chan struct{}) (float64, error) {
+	select {
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	return c.decide(ctx, content)
+}
+
 // probability scores content, halving it when it exceeds the model's context
 // window so that padding a page cannot push it past the check. The content
-// scores as high as its most suspicious part.
-func (c *PromptInjectionClient) probability(ctx context.Context, content string, depth int) (float64, error) {
-	probability, err := c.runDecide(ctx, content)
+// scores as high as its most suspicious part. slots bounds the decision calls
+// one page makes at once.
+func (c *PromptInjectionClient) probability(ctx context.Context, content string, depth int, slots chan struct{}) (float64, error) {
+	probability, err := c.runDecide(ctx, content, slots)
 	if err == nil || !isContextOverflow(err) || depth >= maxSplitDepth {
 		return probability, err
 	}
@@ -149,7 +147,7 @@ func (c *PromptInjectionClient) probability(ctx context.Context, content string,
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			probabilities[i], errs[i] = c.probability(ctx, half, depth+1)
+			probabilities[i], errs[i] = c.probability(ctx, half, depth+1, slots)
 		}()
 	}
 	wg.Wait()
