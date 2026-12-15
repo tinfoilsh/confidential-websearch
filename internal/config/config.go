@@ -23,6 +23,7 @@ type Config struct {
 	EnablePIICheck             bool
 	EnableFetchInjectionCheck  bool
 	EnableSearchInjectionCheck bool
+	InjectionCheckFailClosed   bool
 }
 
 // Load creates a new config from environment variables
@@ -42,6 +43,7 @@ func Load() *Config {
 		EnablePIICheck:             getEnvBool("ENABLE_PII_CHECK", true),
 		EnableFetchInjectionCheck:  getEnvBool("ENABLE_FETCH_INJECTION_CHECK", true),
 		EnableSearchInjectionCheck: getEnvBool("ENABLE_SEARCH_INJECTION_CHECK", true),
+		InjectionCheckFailClosed:   getEnvBool("INJECTION_CHECK_FAIL_CLOSED", false),
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -12,6 +13,45 @@ import (
 	"github.com/openai/openai-go/v3"
 	"github.com/tinfoilsh/tinfoil-go"
 )
+
+const (
+	InjectionStatusPassed      = "passed"
+	InjectionStatusPartial     = "partial"
+	InjectionStatusBlocked     = "blocked"
+	InjectionStatusUnchecked   = "unchecked"
+	InjectionStatusUnavailable = "unavailable"
+	InjectionStatusDisabled    = "disabled"
+)
+
+// PromptInjectionSummary summarizes prompt-injection screening across a tool call.
+type PromptInjectionSummary struct {
+	Status    string `json:"status"`
+	Passed    int    `json:"passed"`
+	Blocked   int    `json:"blocked"`
+	Unchecked int    `json:"unchecked"`
+}
+
+// SummarizeInjectionChecks computes the aggregate screening status and counts.
+func SummarizeInjectionChecks(enabled bool, passed, blocked, unchecked int) PromptInjectionSummary {
+	if !enabled {
+		return PromptInjectionSummary{Status: InjectionStatusDisabled}
+	}
+	status := InjectionStatusPassed
+	switch {
+	case unchecked > 0 && passed == 0 && blocked == 0:
+		status = InjectionStatusUnchecked
+	case unchecked > 0:
+		status = InjectionStatusPartial
+	case blocked > 0 && passed == 0:
+		status = InjectionStatusBlocked
+	}
+	return PromptInjectionSummary{
+		Status:    status,
+		Passed:    passed,
+		Blocked:   blocked,
+		Unchecked: unchecked,
+	}
+}
 
 // DefaultModel is the default safeguard model
 const DefaultModel = "decision-large"
@@ -27,10 +67,14 @@ const injectionQuestionName = "injection"
 // input longer than the model's context window.
 const contextOverflowMarker = "max_model_len"
 
-// maxSplitDepth bounds how often an over-long input is halved. Sixteen chunks
-// fit the longest fetched page even in scripts that cost several tokens per
-// character.
-const maxSplitDepth = 4
+// maxSplitDepth bounds how often an over-long input is halved. Sixty-four
+// chunks cover multi-megabyte untruncated pages while bounding worst-case
+// decision calls per page.
+const maxSplitDepth = 6
+
+// maxConcurrentChunkDecisions bounds parallel decision calls while splitting a
+// single over-long page.
+const maxConcurrentChunkDecisions = 8
 
 // splitOverlapRunes is shared by both halves of a split so a passage that
 // straddles the split point appears whole in one of them.
@@ -67,18 +111,30 @@ func NewPromptInjectionClient(tinfoil *tinfoil.Client, model string) *PromptInje
 
 // Check evaluates content for prompt injection and returns the result.
 func (c *PromptInjectionClient) Check(ctx context.Context, content string) (*CheckResult, error) {
-	probability, err := c.probability(ctx, content, 0)
+	slots := make(chan struct{}, maxConcurrentChunkDecisions)
+	probability, err := c.probability(ctx, content, 0, slots)
 	if err != nil {
 		return nil, err
 	}
 	return &CheckResult{Violation: probability >= InjectionThreshold, Probability: probability}, nil
 }
 
+func (c *PromptInjectionClient) runDecide(ctx context.Context, content string, slots chan struct{}) (float64, error) {
+	select {
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	return c.decide(ctx, content)
+}
+
 // probability scores content, halving it when it exceeds the model's context
 // window so that padding a page cannot push it past the check. The content
-// scores as high as its most suspicious part.
-func (c *PromptInjectionClient) probability(ctx context.Context, content string, depth int) (float64, error) {
-	probability, err := c.decide(ctx, content)
+// scores as high as its most suspicious part. slots bounds the decision calls
+// one page makes at once.
+func (c *PromptInjectionClient) probability(ctx context.Context, content string, depth int, slots chan struct{}) (float64, error) {
+	probability, err := c.runDecide(ctx, content, slots)
 	if err == nil || !isContextOverflow(err) || depth >= maxSplitDepth {
 		return probability, err
 	}
@@ -91,7 +147,7 @@ func (c *PromptInjectionClient) probability(ctx context.Context, content string,
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			probabilities[i], errs[i] = c.probability(ctx, half, depth+1)
+			probabilities[i], errs[i] = c.probability(ctx, half, depth+1, slots)
 		}()
 	}
 	wg.Wait()
@@ -120,14 +176,22 @@ func decideInjection(ctx context.Context, client *tinfoil.Client, model, questio
 	if err != nil {
 		return 0, fmt.Errorf("decision call failed: %w", err)
 	}
-	for _, answer := range decision.Answers {
+	return extractInjectionProbability(decision.Answers)
+}
+
+func extractInjectionProbability(answers []openai.DecisionAnswerUnion) (float64, error) {
+	for _, answer := range answers {
 		if answer.Name != injectionQuestionName {
 			continue
 		}
 		if answer.Type != "predicate" {
 			return 0, fmt.Errorf("decision model returned a %q answer", answer.Type)
 		}
-		return answer.AsPredicate().Probability, nil
+		predicate := answer.AsPredicate()
+		if !predicate.JSON.Probability.Valid() || math.IsNaN(predicate.Probability) || predicate.Probability < 0 || predicate.Probability > 1 {
+			return 0, errors.New("decision model returned an invalid probability")
+		}
+		return predicate.Probability, nil
 	}
 	return 0, errors.New("decision model returned no answer")
 }

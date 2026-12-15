@@ -14,8 +14,13 @@ import (
 )
 
 const (
+	// DefaultMaxContentLength is the default per-page character cap.
+	DefaultMaxContentLength = 50000
+	// NoContentLengthLimit disables per-page character truncation.
+	NoContentLengthLimit = -1
 	// maxContentLength caps the per-page text returned to callers.
-	maxContentLength = 50000
+	maxContentLength = DefaultMaxContentLength
+	truncationNotice = "\n\n[content truncated]"
 	// maxResponseBytes caps how much of the Exa API response we read.
 	maxResponseBytes = 8 * 1024 * 1024
 	// fetchTimeout is the HTTP deadline for the Exa contents call.
@@ -30,10 +35,17 @@ const (
 	fetchProviderError = "upstream content fetch failed"
 )
 
+// Options configures a URL fetch call.
+type Options struct {
+	MaxContentChars int
+}
+
 // FetchedPage represents a fetched URL and its text content
 type FetchedPage struct {
-	URL     string `json:"url"`
-	Content string `json:"content"`
+	URL            string `json:"url"`
+	Content        string `json:"content"`
+	Truncated      bool   `json:"truncated,omitempty"`
+	InjectionCheck string `json:"injection_check,omitempty"`
 }
 
 const (
@@ -42,10 +54,12 @@ const (
 )
 
 type URLResult struct {
-	URL     string `json:"url"`
-	Status  string `json:"status"`
-	Content string `json:"content,omitempty"`
-	Error   string `json:"error,omitempty"`
+	URL            string `json:"url"`
+	Status         string `json:"status"`
+	Content        string `json:"content,omitempty"`
+	Truncated      bool   `json:"truncated,omitempty"`
+	Error          string `json:"error,omitempty"`
+	InjectionCheck string `json:"injection_check,omitempty"`
 }
 
 // Fetcher fetches URL contents via the Exa /contents endpoint.
@@ -91,14 +105,20 @@ func CompletedPages(results []URLResult) []FetchedPage {
 			continue
 		}
 		pages = append(pages, FetchedPage{
-			URL:     result.URL,
-			Content: result.Content,
+			URL:            result.URL,
+			Content:        result.Content,
+			Truncated:      result.Truncated,
+			InjectionCheck: result.InjectionCheck,
 		})
 	}
 	return pages
 }
 
 func (f *Fetcher) FetchURLResults(ctx context.Context, urls []string) []URLResult {
+	return f.FetchURLResultsWithOptions(ctx, urls, Options{})
+}
+
+func (f *Fetcher) FetchURLResultsWithOptions(ctx context.Context, urls []string, opts Options) []URLResult {
 	results := make([]URLResult, len(urls))
 	for i, u := range urls {
 		results[i] = URLResult{URL: u, Status: FetchStatusFailed}
@@ -123,7 +143,7 @@ func (f *Fetcher) FetchURLResults(ctx context.Context, urls []string) []URLResul
 			continue
 		}
 		results[i].Status = FetchStatusCompleted
-		results[i].Content = truncate(text)
+		results[i].Content, results[i].Truncated = TruncateTo(text, opts.MaxContentChars)
 	}
 	return results
 }
@@ -173,10 +193,25 @@ func (f *Fetcher) callExa(ctx context.Context, urls []string) (map[string]string
 	return contents, nil
 }
 
-func truncate(s string) string {
-	runes := []rune(s)
-	if len(runes) > maxContentLength {
-		return string(runes[:maxContentLength]) + "\n\n[content truncated]"
+// TruncateTo caps s at maxChars Unicode code points (defaulting to
+// DefaultMaxContentLength when maxChars == 0, and skipping truncation when
+// maxChars == NoContentLengthLimit) and reports whether truncation occurred.
+func TruncateTo(s string, maxChars int) (string, bool) {
+	if maxChars == NoContentLengthLimit {
+		return s, false
 	}
-	return s
+	limit := maxChars
+	if limit <= 0 {
+		limit = DefaultMaxContentLength
+	}
+	runes := []rune(s)
+	if len(runes) > limit {
+		return string(runes[:limit]) + truncationNotice, true
+	}
+	return s, false
+}
+
+func truncate(s string) string {
+	out, _ := TruncateTo(s, DefaultMaxContentLength)
+	return out
 }

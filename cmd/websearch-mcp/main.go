@@ -130,7 +130,7 @@ func main() {
 	if recorder != nil {
 		mux.HandleFunc("/debug/last-call", func(w http.ResponseWriter, r *http.Request) {
 			searchAt, query, opts := recorder.LastSearch()
-			fetchAt, urls := recorder.LastFetch()
+			fetchAt, urls, fetchMaxChars := recorder.LastFetch()
 			payload := map[string]any{
 				"search": map[string]any{
 					"observed_at":           searchAt.Format(time.RFC3339Nano),
@@ -146,8 +146,9 @@ func main() {
 					"end_published_date":    opts.EndPublishedDate,
 				},
 				"fetch": map[string]any{
-					"observed_at": fetchAt.Format(time.RFC3339Nano),
-					"urls":        urls,
+					"observed_at":       fetchAt.Format(time.RFC3339Nano),
+					"urls":              urls,
+					"max_content_chars": fetchMaxChars,
 				},
 			}
 			w.Header().Set("Content-Type", "application/json")

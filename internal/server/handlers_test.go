@@ -49,11 +49,17 @@ type mockFetcher struct {
 
 type mockSafeguard struct {
 	blocked map[string]string
+	err     error
 }
 
 func (m *mockSafeguard) Check(ctx context.Context, content string) (*safeguard.CheckResult, error) {
-	if _, ok := m.blocked[content]; ok {
-		return &safeguard.CheckResult{Violation: true, Probability: 1}, nil
+	if m.err != nil {
+		return nil, m.err
+	}
+	for substr := range m.blocked {
+		if strings.Contains(content, substr) {
+			return &safeguard.CheckResult{Violation: true, Probability: 1}, nil
+		}
 	}
 	return &safeguard.CheckResult{}, nil
 }
@@ -1083,5 +1089,149 @@ func TestMCPHTTP_FetchAppliesExcludedDomains(t *testing.T) {
 	want := map[string]string{excludedURL: fetch.FetchStatusFailed, fetchedURL: fetch.FetchStatusCompleted}
 	if !reflect.DeepEqual(statusByURL, want) {
 		t.Fatalf("expected statuses %v, got %v", want, statusByURL)
+	}
+}
+
+func TestMCPHTTP_InjectionFailClosedAndPolicyValidation(t *testing.T) {
+	const targetURL = "https://example.org/page"
+	count := 1
+	searcher := &mockSearchProvider{results: []search.Result{{Title: "Secret", URL: targetURL, Content: "sensitive-unchecked-text"}}}
+	fetcher := &mockFetcher{results: []fetch.URLResult{{URL: targetURL, Status: fetch.FetchStatusCompleted, Content: "sensitive-unchecked-text"}}}
+	redactor := &receiptRedactor{result: safeguard.PIIRedactionResult{Text: "query", BillableRequests: &count}}
+	svc := tools.NewService(searcher, fetcher, &mockSafeguard{err: errors.New("classifier down")}, redactor)
+	cfg := &config.Config{EnablePIICheck: true, EnableSearchInjectionCheck: true, EnableFetchInjectionCheck: true}
+	handler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+		return NewMCPServer(svc, cfg, config.ToolDescriptions{}, nil, "test", r)
+	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+
+	callMCP := func(tool string, args map[string]any, headers map[string]string) (mcp.CallToolResult, string) {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{
+			"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+			"params": map[string]any{"name": tool, "arguments": args},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(string(body)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("HTTP %d: %s", rec.Code, rec.Body.String())
+		}
+		var env struct {
+			Result mcp.CallToolResult `json:"result"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatal(err)
+		}
+		return env.Result, rec.Body.String()
+	}
+
+	t.Run("search fail-closed withholds results and preserves pii billing", func(t *testing.T) {
+		res, raw := callMCP("search", map[string]any{"query": "query"}, map[string]string{
+			headerInjectionFailClosed: "true",
+		})
+		if !res.IsError {
+			t.Fatalf("expected IsError=true, got %s", raw)
+		}
+		if strings.Contains(raw, "sensitive-unchecked-text") {
+			t.Fatalf("unchecked content leaked in fail-closed response: %s", raw)
+		}
+		sc, _ := res.StructuredContent.(map[string]any)
+		if sc[errorCodeField] != errorCodeInjectionUnavail {
+			t.Fatalf("error_code = %v, want %q", sc[errorCodeField], errorCodeInjectionUnavail)
+		}
+		if sc[piiFilterRequestsField] != float64(1) {
+			t.Fatalf("pii_filter_requests = %v, want 1", sc[piiFilterRequestsField])
+		}
+	})
+
+	t.Run("fetch fail-closed withholds pages and preserves error_code", func(t *testing.T) {
+		res, raw := callMCP("fetch", map[string]any{"urls": []string{targetURL}}, map[string]string{
+			headerInjectionFailClosed: "true",
+		})
+		if !res.IsError {
+			t.Fatalf("expected IsError=true, got %s", raw)
+		}
+		if strings.Contains(raw, "sensitive-unchecked-text") {
+			t.Fatalf("unchecked content leaked in fail-closed response: %s", raw)
+		}
+		sc, _ := res.StructuredContent.(map[string]any)
+		if sc[errorCodeField] != errorCodeInjectionUnavail {
+			t.Fatalf("error_code = %v, want %q", sc[errorCodeField], errorCodeInjectionUnavail)
+		}
+	})
+
+	t.Run("malformed fail-closed header is rejected rather than silently failing open", func(t *testing.T) {
+		res, raw := callMCP("fetch", map[string]any{"urls": []string{targetURL}}, map[string]string{
+			headerInjectionFailClosed: "maybe",
+		})
+		if !res.IsError {
+			t.Fatalf("expected IsError=true for malformed header, got %s", raw)
+		}
+		sc, _ := res.StructuredContent.(map[string]any)
+		if sc[errorCodeField] != errorCodeInvalidPolicy {
+			t.Fatalf("error_code = %v, want %q", sc[errorCodeField], errorCodeInvalidPolicy)
+		}
+	})
+
+	t.Run("contradictory disabled check plus fail-closed is rejected", func(t *testing.T) {
+		res, raw := callMCP("search", map[string]any{"query": "query"}, map[string]string{
+			headerInjectionCheck:      "false",
+			headerInjectionFailClosed: "true",
+		})
+		if !res.IsError {
+			t.Fatalf("expected IsError=true for contradictory headers, got %s", raw)
+		}
+		sc, _ := res.StructuredContent.(map[string]any)
+		if sc[errorCodeField] != errorCodeInvalidPolicy {
+			t.Fatalf("error_code = %v, want %q", sc[errorCodeField], errorCodeInvalidPolicy)
+		}
+	})
+}
+
+func TestFetchHandler_MaxContentCharsValidationAndTruncation(t *testing.T) {
+	const targetURL = "https://example.org/long"
+	fetcher := &mockFetcher{results: []fetch.URLResult{{
+		URL:     targetURL,
+		Status:  fetch.FetchStatusCompleted,
+		Content: strings.Repeat("x", 100),
+	}}}
+	svc := tools.NewService(nil, fetcher, &mockSafeguard{}, nil)
+	handler := newFetchHandler(svc, &config.Config{EnableFetchInjectionCheck: true}, nil)
+
+	if _, _, err := handler(context.Background(), &mcp.CallToolRequest{}, FetchArgs{URLs: []string{targetURL}, MaxContentChars: -2}); err == nil {
+		t.Fatal("expected error for max_content_chars below -1")
+	}
+
+	_, unlimited, err := handler(context.Background(), &mcp.CallToolRequest{}, FetchArgs{URLs: []string{targetURL}, MaxContentChars: fetch.NoContentLengthLimit})
+	if err != nil {
+		t.Fatalf("unexpected error for no-limit fetch: %v", err)
+	}
+	if len(unlimited.Results) != 1 || unlimited.Results[0].Truncated || len(unlimited.Results[0].Content) != 100 {
+		t.Fatalf("expected untruncated result for -1, got %+v", unlimited.Results)
+	}
+
+	_, result, err := handler(context.Background(), &mcp.CallToolRequest{}, FetchArgs{URLs: []string{targetURL}, MaxContentChars: 20})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(result.Results) != 1 || !result.Results[0].Truncated {
+		t.Fatalf("expected truncated result, got %+v", result.Results)
+	}
+	if !strings.HasPrefix(result.Results[0].Content, strings.Repeat("x", 20)+"\n\n[content truncated]") {
+		t.Fatalf("unexpected truncated content: %q", result.Results[0].Content)
+	}
+	if len(result.Pages) != 1 || !result.Pages[0].Truncated || result.Pages[0].InjectionCheck != safeguard.InjectionStatusPassed {
+		t.Fatalf("unexpected page metadata: %+v", result.Pages)
+	}
+	if result.PromptInjection != (safeguard.PromptInjectionSummary{Status: safeguard.InjectionStatusPassed, Passed: 1}) {
+		t.Fatalf("unexpected summary: %+v", result.PromptInjection)
 	}
 }
