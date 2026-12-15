@@ -80,6 +80,7 @@ type SearchResult struct {
 	RedactedQuery     *string                          `json:"redacted_query,omitempty" jsonschema:"Query after PII filtering. Present only when pii_checked is true. An empty or whitespace-only query is not sent to the search provider."`
 	PIIRedactions     []safeguard.PIIRedaction         `json:"pii_redactions" jsonschema:"Removed spans by category and zero-based Unicode code point offsets in the original query, with exclusive end offsets. Does not include removed text."`
 	PromptInjection   safeguard.PromptInjectionSummary `json:"prompt_injection" jsonschema:"Summary of prompt-injection screening for this search."`
+	IgnoredArguments  []string                         `json:"ignored_arguments,omitempty" jsonschema:"Arguments of this call that the search tool does not accept, sorted. They had no effect. Absent when every argument was used."`
 }
 
 type FetchArgs struct {
@@ -90,9 +91,10 @@ type FetchArgs struct {
 }
 
 type FetchResult struct {
-	Pages           []fetch.FetchedPage              `json:"pages,omitempty"`
-	Results         []fetch.URLResult                `json:"results"`
-	PromptInjection safeguard.PromptInjectionSummary `json:"prompt_injection" jsonschema:"Summary of prompt-injection screening for fetched pages."`
+	Pages            []fetch.FetchedPage              `json:"pages,omitempty"`
+	Results          []fetch.URLResult                `json:"results"`
+	PromptInjection  safeguard.PromptInjectionSummary `json:"prompt_injection" jsonschema:"Summary of prompt-injection screening for fetched pages."`
+	IgnoredArguments []string                         `json:"ignored_arguments,omitempty" jsonschema:"Arguments of this call that the fetch tool does not accept, sorted. They had no effect. Absent when every argument was used."`
 }
 
 func newSearchHandler(svc *tools.Service, cfg *config.Config, httpReq *http.Request) mcp.ToolHandlerFor[SearchArgs, SearchResult] {
