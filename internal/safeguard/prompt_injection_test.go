@@ -191,23 +191,19 @@ func TestCheck_DoesNotSplitOnOtherErrors(t *testing.T) {
 
 func TestSummarizeInjectionChecks(t *testing.T) {
 	cases := []struct {
-		name                      string
-		enabled                   bool
-		passed, blocked, uncheckd int
-		wantStatus                string
+		name            string
+		enabled         bool
+		passed, blocked int
+		wantStatus      string
 	}{
-		{"disabled", false, 0, 0, 0, InjectionStatusDisabled},
-		{"empty enabled", true, 0, 0, 0, InjectionStatusPassed},
-		{"all passed", true, 3, 0, 0, InjectionStatusPassed},
-		{"some blocked", true, 2, 1, 0, InjectionStatusPassed},
-		{"all blocked", true, 0, 2, 0, InjectionStatusBlocked},
-		{"partial unchecked", true, 2, 0, 1, InjectionStatusPartial},
-		{"blocked and unchecked", true, 0, 1, 1, InjectionStatusPartial},
-		{"all unchecked", true, 0, 0, 3, InjectionStatusUnchecked},
+		{"disabled", false, 0, 0, InjectionStatusDisabled},
+		{"empty enabled", true, 0, 0, InjectionStatusPassed},
+		{"some blocked", true, 2, 1, InjectionStatusPassed},
+		{"all blocked", true, 0, 2, InjectionStatusBlocked},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := SummarizeInjectionChecks(tc.enabled, tc.passed, tc.blocked, tc.uncheckd)
+			got := SummarizeInjectionChecks(tc.enabled, tc.passed, tc.blocked)
 			if got.Status != tc.wantStatus {
 				t.Fatalf("status = %q, want %q", got.Status, tc.wantStatus)
 			}

@@ -2,6 +2,7 @@ package localtest
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -102,12 +103,25 @@ func (r *CallRecorder) LastFetch() (time.Time, []string, int) {
 }
 
 // NewService builds a tools.Service backed by fixture search, fetch, and
-// safeguard implementations, along with the recorder they report to.
+// safeguard implementations, along with the recorder they report to. Without
+// a PII redactor it checks queries with a fixture one that masks nothing.
 func NewService(piiRedactor safeguard.PIIRedactor) (*tools.Service, *CallRecorder) {
+	if piiRedactor == nil {
+		piiRedactor = localTestPIIRedactor{}
+	}
 	recorder := NewCallRecorder()
 	searcher := localTestSearcher{recorder: recorder}
 	fetcher := localTestFetcher{recorder: recorder}
 	return tools.NewService(searcher, fetcher, localTestSafeguard{}, piiRedactor), recorder
+}
+
+// localTestPIIRedactor stands in for the privacy filter when local test mode
+// runs without one, so a search that asks for the PII check gets one.
+type localTestPIIRedactor struct{}
+
+func (localTestPIIRedactor) Redact(_ context.Context, content, _ string, _ http.Header) (safeguard.PIIRedactionResult, error) {
+	noRequests := 0
+	return safeguard.PIIRedactionResult{Text: content, BillableRequests: &noRequests}, nil
 }
 
 type localTestSearcher struct {

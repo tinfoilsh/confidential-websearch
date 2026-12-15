@@ -175,8 +175,8 @@ func TestSearch_PIIRedactionFailureStopsSearch(t *testing.T) {
 	service := NewService(searcher, nil, nil, redactor)
 
 	_, err := service.Search(context.Background(), "query", Options{PIICheckEnabled: true})
-	if err == nil {
-		t.Fatal("expected PII redaction failure")
+	if !errors.Is(err, ErrPIICheckUnavailable) {
+		t.Fatalf("expected ErrPIICheckUnavailable, got %v", err)
 	}
 	if searcher.called {
 		t.Fatal("expected search not to run")
@@ -193,7 +193,6 @@ func TestSearch_PIICheckState(t *testing.T) {
 	}{
 		{name: "checked without redactions", enabled: true, configured: true, checked: true},
 		{name: "disabled", configured: true},
-		{name: "local test mode without redactor", enabled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			searcher := &stubSearcher{}
@@ -276,8 +275,8 @@ func TestInjectionSafeguardErrorsDoNotReachLogs(t *testing.T) {
 	options := Options{InjectionCheckEnabled: true}
 
 	_, err := service.Search(context.Background(), "query", options)
-	if err != nil {
-		t.Fatalf("unexpected search error: %v", err)
+	if !errors.Is(err, ErrInjectionCheckUnavailable) {
+		t.Fatalf("expected ErrInjectionCheckUnavailable from search, got %v", err)
 	}
 	_ = service.Fetch(
 		context.Background(),
@@ -289,8 +288,8 @@ func TestInjectionSafeguardErrorsDoNotReachLogs(t *testing.T) {
 		[]string{"https://example.com"},
 		options,
 	)
-	if err != nil {
-		t.Fatalf("unexpected fetch error: %v", err)
+	if !errors.Is(err, ErrInjectionCheckUnavailable) {
+		t.Fatalf("expected ErrInjectionCheckUnavailable from fetch, got %v", err)
 	}
 
 	if strings.Contains(logs.String(), providerDetail) {
@@ -525,7 +524,7 @@ func TestSearch_InjectionInAnyReturnedFieldIsBlocked(t *testing.T) {
 	}
 }
 
-func TestSearch_FailOpenVsFailClosedOnPartialClassifierOutage(t *testing.T) {
+func TestSearch_ClassifierOutageOnAnyResultFailsTheSearch(t *testing.T) {
 	searcher := &stubSearcher{
 		results: []search.Result{
 			{Title: "Good", URL: "https://example.com/a", Content: "clean"},
@@ -535,31 +534,16 @@ func TestSearch_FailOpenVsFailClosedOnPartialClassifierOutage(t *testing.T) {
 	sg := &stubSafeguard{errFor: map[string]error{"timeout-target": errors.New("timeout")}}
 	service := NewService(searcher, nil, sg, nil)
 
-	openOutcome, err := service.Search(context.Background(), "topic", Options{InjectionCheckEnabled: true, InjectionCheckFailClosed: false})
-	if err != nil {
-		t.Fatalf("fail-open returned unexpected error: %v", err)
-	}
-	if len(openOutcome.Results) != 2 {
-		t.Fatalf("expected 2 results in fail-open mode, got %d", len(openOutcome.Results))
-	}
-	if openOutcome.Results[0].InjectionCheck != safeguard.InjectionStatusPassed || openOutcome.Results[1].InjectionCheck != safeguard.InjectionStatusUnchecked {
-		t.Fatalf("unexpected per-result check statuses: %+v", openOutcome.Results)
-	}
-	wantPartial := safeguard.PromptInjectionSummary{Status: safeguard.InjectionStatusPartial, Passed: 1, Unchecked: 1}
-	if openOutcome.PromptInjection != wantPartial {
-		t.Fatalf("summary = %+v, want %+v", openOutcome.PromptInjection, wantPartial)
-	}
-
-	closedOutcome, err := service.Search(context.Background(), "topic", Options{InjectionCheckEnabled: true, InjectionCheckFailClosed: true})
+	outcome, err := service.Search(context.Background(), "topic", Options{InjectionCheckEnabled: true})
 	if !errors.Is(err, ErrInjectionCheckUnavailable) {
 		t.Fatalf("expected ErrInjectionCheckUnavailable, got %v", err)
 	}
-	if len(closedOutcome.Results) != 0 {
-		t.Fatalf("fail-closed must not return any results, got %+v", closedOutcome.Results)
+	if len(outcome.Results) != 0 {
+		t.Fatalf("a search with an unscreened result must return none, got %+v", outcome.Results)
 	}
 }
 
-func TestFetchDetailed_FailOpenVsFailClosedOnPartialClassifierOutage(t *testing.T) {
+func TestFetchDetailed_ClassifierOutageOnAnyPageFailsTheFetch(t *testing.T) {
 	fetcher := &stubFetcher{
 		results: []fetch.URLResult{
 			{URL: "https://example.com/a", Status: fetch.FetchStatusCompleted, Content: "clean"},
@@ -569,39 +553,36 @@ func TestFetchDetailed_FailOpenVsFailClosedOnPartialClassifierOutage(t *testing.
 	sg := &stubSafeguard{errFor: map[string]error{"timeout-target": errors.New("timeout")}}
 	service := NewService(nil, fetcher, sg, nil)
 
-	openOutcome, err := service.FetchDetailed(context.Background(), []string{"https://example.com/a", "https://example.com/b"}, Options{
-		InjectionCheckEnabled:    true,
-		InjectionCheckFailClosed: false,
-	})
-	if err != nil {
-		t.Fatalf("fail-open returned unexpected error: %v", err)
-	}
-	if openOutcome.Results[0].InjectionCheck != safeguard.InjectionStatusPassed || openOutcome.Results[1].InjectionCheck != safeguard.InjectionStatusUnchecked {
-		t.Fatalf("unexpected per-url statuses: %+v", openOutcome.Results)
-	}
-	wantPartial := safeguard.PromptInjectionSummary{Status: safeguard.InjectionStatusPartial, Passed: 1, Unchecked: 1}
-	if openOutcome.PromptInjection != wantPartial {
-		t.Fatalf("summary = %+v, want %+v", openOutcome.PromptInjection, wantPartial)
-	}
-
-	closedOutcome, err := service.FetchDetailed(context.Background(), []string{"https://example.com/a", "https://example.com/b"}, Options{
-		InjectionCheckEnabled:    true,
-		InjectionCheckFailClosed: true,
-	})
+	outcome, err := service.FetchDetailed(context.Background(), []string{"https://example.com/a", "https://example.com/b"}, Options{InjectionCheckEnabled: true})
 	if !errors.Is(err, ErrInjectionCheckUnavailable) {
 		t.Fatalf("expected ErrInjectionCheckUnavailable, got %v", err)
 	}
-	if len(closedOutcome.Results) != 0 {
-		t.Fatalf("fail-closed must not return any results, got %+v", closedOutcome.Results)
+	if len(outcome.Results) != 0 {
+		t.Fatalf("a fetch with an unscreened page must return none, got %+v", outcome.Results)
 	}
 }
 
-func TestFailClosedWithoutSafeguardFails(t *testing.T) {
-	service := NewService(&stubSearcher{}, &stubFetcher{}, nil, nil)
-	if _, err := service.Search(context.Background(), "topic", Options{InjectionCheckEnabled: true, InjectionCheckFailClosed: true}); !errors.Is(err, ErrInjectionCheckUnavailable) {
+func TestScreeningWithoutClassifierFails(t *testing.T) {
+	searcher := &stubSearcher{results: []search.Result{{Title: "A", URL: "https://example.com/a", Content: "a"}}}
+	service := NewService(searcher, &stubFetcher{}, nil, nil)
+	if _, err := service.Search(context.Background(), "topic", Options{InjectionCheckEnabled: true}); !errors.Is(err, ErrInjectionCheckUnavailable) {
 		t.Fatalf("search: expected ErrInjectionCheckUnavailable, got %v", err)
 	}
-	if _, err := service.FetchDetailed(context.Background(), []string{"https://example.com/a"}, Options{InjectionCheckEnabled: true, InjectionCheckFailClosed: true}); !errors.Is(err, ErrInjectionCheckUnavailable) {
+	if searcher.called {
+		t.Fatal("a search that cannot be screened must not reach the provider")
+	}
+	if _, err := service.FetchDetailed(context.Background(), []string{"https://example.com/a"}, Options{InjectionCheckEnabled: true}); !errors.Is(err, ErrInjectionCheckUnavailable) {
 		t.Fatalf("fetch: expected ErrInjectionCheckUnavailable, got %v", err)
+	}
+}
+
+func TestSearch_PIICheckWithoutRedactorFails(t *testing.T) {
+	searcher := &stubSearcher{results: []search.Result{{Title: "A", URL: "https://example.com/a", Content: "a"}}}
+	service := NewService(searcher, nil, &stubSafeguard{}, nil)
+	if _, err := service.Search(context.Background(), "alice@example.com", Options{PIICheckEnabled: true, InjectionCheckEnabled: true}); !errors.Is(err, ErrPIICheckUnavailable) {
+		t.Fatalf("expected ErrPIICheckUnavailable, got %v", err)
+	}
+	if searcher.called {
+		t.Fatal("an unchecked query must not reach the provider")
 	}
 }
