@@ -905,6 +905,35 @@ func TestMCPServer_SearchToolCall(t *testing.T) {
 	}
 }
 
+// Arguments are matched by exact name, so one that differs from an accepted
+// argument only in case is not applied, and is listed as ignored.
+func TestMCPServer_SearchIgnoresArgumentsInAnotherCase(t *testing.T) {
+	searcher := &mockSearchProvider{results: []search.Result{{Title: "Go", URL: "https://go.dev"}}}
+	server := NewMCPServer(tools.NewService(searcher, nil, nil, nil), &config.Config{}, config.ToolDescriptions{}, nil, "test", nil)
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v1"}, nil)
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	go server.Connect(context.Background(), serverTransport, nil)
+	session, err := client.Connect(context.Background(), clientTransport, nil)
+	if err != nil {
+		t.Fatalf("failed to connect: %v", err)
+	}
+	defer session.Close()
+
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "search",
+		Arguments: map[string]any{"query": "golang", "MAX_RESULTS": 3},
+	})
+	if err != nil || result.IsError {
+		t.Fatalf("search failed: %v, %v", err, result)
+	}
+	if searcher.lastOpts.MaxResults == 3 {
+		t.Fatalf("MAX_RESULTS must not set max_results, got provider options %+v", searcher.lastOpts)
+	}
+	if structured, _ := result.StructuredContent.(map[string]any); !reflect.DeepEqual(structured["ignored_arguments"], []any{"MAX_RESULTS"}) {
+		t.Fatalf("expected MAX_RESULTS to be listed as ignored, got %#v", structured["ignored_arguments"])
+	}
+}
+
 func TestMCPServer_FetchListsIgnoredArguments(t *testing.T) {
 	svc := tools.NewService(nil, &mockFetcher{
 		results: []fetch.URLResult{{URL: "https://example.com/a", Status: fetch.FetchStatusCompleted, Content: "# A"}},
