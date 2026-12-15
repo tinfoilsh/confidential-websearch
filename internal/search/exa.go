@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 const (
@@ -173,12 +174,24 @@ func (p *ExaProvider) Search(ctx context.Context, query string, opts Options) ([
 			URL:           item.URL,
 			Content:       exaResultContent(item.Text, item.Highlights),
 			Favicon:       item.Favicon,
-			PublishedDate: item.PublishedDate,
+			PublishedDate: exaPublishedDate(item.PublishedDate),
 			Author:        item.Author,
 		})
 	}
 
 	return results, nil
+}
+
+// exaPublishedDate keeps a result's published date only when it is a date,
+// since it reaches the model unscreened.
+func exaPublishedDate(raw string) string {
+	raw = strings.TrimSpace(raw)
+	for _, layout := range []string{time.RFC3339, time.DateOnly} {
+		if _, err := time.Parse(layout, raw); err == nil {
+			return raw
+		}
+	}
+	return ""
 }
 
 func exaResultContent(text string, highlights any) string {
