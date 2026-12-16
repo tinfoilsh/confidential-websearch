@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -48,6 +50,7 @@ func NewMCPServer(svc *tools.Service, cfg *config.Config, descriptions config.To
 			// successful-search fields or validating it as a successful result.
 			return result, nil, err
 		}
+		output.IgnoredArguments = ignoredArguments(req.Params.Arguments, searchSchema)
 		return result, output, err
 	})
 
@@ -67,6 +70,7 @@ func NewMCPServer(svc *tools.Service, cfg *config.Config, descriptions config.To
 		if result != nil && result.IsError {
 			return result, nil, err
 		}
+		output.IgnoredArguments = ignoredArguments(req.Params.Arguments, fetchSchema)
 		return result, output, err
 	})
 
@@ -89,6 +93,25 @@ func permissiveSchema[T any]() (*jsonschema.Schema, error) {
 	}
 	schema.AdditionalProperties = nil
 	return schema, nil
+}
+
+// ignoredArguments returns, sorted, the arguments of a tool call that the
+// tool's input schema does not name. The schema accepts them (see
+// permissiveSchema), so the result lists them to show the caller they had no
+// effect.
+func ignoredArguments(raw json.RawMessage, schema *jsonschema.Schema) []string {
+	var arguments map[string]json.RawMessage
+	if json.Unmarshal(raw, &arguments) != nil {
+		return nil
+	}
+	var ignored []string
+	for name := range arguments {
+		if _, known := schema.Properties[name]; !known {
+			ignored = append(ignored, name)
+		}
+	}
+	slices.Sort(ignored)
+	return ignored
 }
 
 // piiUsageContextKey carries the privacy filter's usage context from the

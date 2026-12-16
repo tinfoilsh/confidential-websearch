@@ -19,7 +19,7 @@ tools:
       excluded_domains ([]string); content_mode ("highlights"|"text");
       max_content_chars (int); category (string); start_published_date
       (ISO-8601); end_published_date (ISO-8601). Unknown arguments are
-      silently ignored.
+      ignored and listed in the result's ignored_arguments.
 
   fetch:
     description: >-
@@ -27,4 +27,4 @@ tools:
       for deeper reading after search. Accepted arguments: urls (required,
       []string, max 20); allowed_domains ([]string); excluded_domains
       ([]string); max_content_chars (int, default 50000, -1 for no limit). Unknown
-      arguments are silently ignored.
+      arguments are ignored and listed in the result's ignored_arguments.

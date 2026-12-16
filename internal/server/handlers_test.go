@@ -764,6 +764,21 @@ func TestFetchHandler_PreservesPerURLResultsInOrder(t *testing.T) {
 	}
 }
 
+// connectTestSession connects an in-memory MCP client to server and closes
+// the session when the test ends.
+func connectTestSession(t *testing.T, server *mcp.Server) *mcp.ClientSession {
+	t.Helper()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v1"}, nil)
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	go server.Connect(context.Background(), serverTransport, nil)
+	session, err := client.Connect(context.Background(), clientTransport, nil)
+	if err != nil {
+		t.Fatalf("failed to connect: %v", err)
+	}
+	t.Cleanup(func() { session.Close() })
+	return session
+}
+
 func TestMCPServer_ToolDiscovery(t *testing.T) {
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:    "test-websearch",
@@ -784,16 +799,7 @@ func TestMCPServer_ToolDiscovery(t *testing.T) {
 		Description: "Fetch web pages",
 	}, newFetchHandler(svc, cfg, nil))
 
-	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v1"}, nil)
-	clientTransport, serverTransport := mcp.NewInMemoryTransports()
-
-	go server.Connect(context.Background(), serverTransport, nil)
-
-	session, err := client.Connect(context.Background(), clientTransport, nil)
-	if err != nil {
-		t.Fatalf("failed to connect: %v", err)
-	}
-	defer session.Close()
+	session := connectTestSession(t, server)
 
 	result, err := session.ListTools(context.Background(), &mcp.ListToolsParams{})
 	if err != nil {
@@ -832,16 +838,7 @@ func TestMCPServer_SearchToolCall(t *testing.T) {
 	svc := tools.NewService(searcher, nil, nil, nil)
 
 	server := NewMCPServer(svc, cfg, config.ToolDescriptions{}, nil, "test", nil)
-	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v1"}, nil)
-	clientTransport, serverTransport := mcp.NewInMemoryTransports()
-
-	go server.Connect(context.Background(), serverTransport, nil)
-
-	session, err := client.Connect(context.Background(), clientTransport, nil)
-	if err != nil {
-		t.Fatalf("failed to connect: %v", err)
-	}
-	defer session.Close()
+	session := connectTestSession(t, server)
 
 	// The fixture describes the caller's expectations. MCP accepts type and
 	// max_age_hours but ignores both, so the provider always gets the same options.
@@ -860,6 +857,9 @@ func TestMCPServer_SearchToolCall(t *testing.T) {
 	})
 	if err != nil || plain.IsError {
 		t.Fatalf("plain search failed: %v, %v", err, plain)
+	}
+	if plainStructured, _ := plain.StructuredContent.(map[string]any); plainStructured["ignored_arguments"] != nil {
+		t.Fatalf("a search using only accepted arguments must not list ignored ones, got %#v", plainStructured["ignored_arguments"])
 	}
 	wantOpts := searcher.lastOpts
 	zero := 0
@@ -886,6 +886,9 @@ func TestMCPServer_SearchToolCall(t *testing.T) {
 		t.Fatal("expected content in result")
 	}
 	structured, _ := result.StructuredContent.(map[string]any)
+	if ignored := structured["ignored_arguments"]; !reflect.DeepEqual(ignored, []any{"max_age_hours", "type"}) {
+		t.Fatalf("expected the legacy arguments to be listed as ignored, got %#v", ignored)
+	}
 	results, _ := structured["results"].([]any)
 	if len(results) != 1 {
 		t.Fatalf("expected one structured result, got %#v", result.StructuredContent)
@@ -896,6 +899,51 @@ func TestMCPServer_SearchToolCall(t *testing.T) {
 	}
 	if first["published_date"] != "2026-08-10" {
 		t.Fatalf("expected structured publication date, got %#v", first)
+	}
+}
+
+// Arguments are matched by exact name, so one that differs from an accepted
+// argument only in case is not applied, and is listed as ignored.
+func TestMCPServer_SearchIgnoresArgumentsInAnotherCase(t *testing.T) {
+	searcher := &mockSearchProvider{results: []search.Result{{Title: "Go", URL: "https://go.dev"}}}
+	server := NewMCPServer(tools.NewService(searcher, nil, nil, nil), &config.Config{}, config.ToolDescriptions{}, nil, "test", nil)
+	session := connectTestSession(t, server)
+
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "search",
+		Arguments: map[string]any{"query": "golang", "MAX_RESULTS": 3},
+	})
+	if err != nil || result.IsError {
+		t.Fatalf("search failed: %v, %v", err, result)
+	}
+	if searcher.lastOpts.MaxResults == 3 {
+		t.Fatalf("MAX_RESULTS must not set max_results, got provider options %+v", searcher.lastOpts)
+	}
+	if structured, _ := result.StructuredContent.(map[string]any); !reflect.DeepEqual(structured["ignored_arguments"], []any{"MAX_RESULTS"}) {
+		t.Fatalf("expected MAX_RESULTS to be listed as ignored, got %#v", structured["ignored_arguments"])
+	}
+}
+
+func TestMCPServer_FetchListsIgnoredArguments(t *testing.T) {
+	svc := tools.NewService(nil, &mockFetcher{
+		results: []fetch.URLResult{{URL: "https://example.com/a", Status: fetch.FetchStatusCompleted, Content: "# A"}},
+	}, nil, nil)
+	server := NewMCPServer(svc, &config.Config{}, config.ToolDescriptions{}, nil, "test", nil)
+	session := connectTestSession(t, server)
+
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "fetch",
+		Arguments: map[string]any{"urls": []string{"https://example.com/a"}, "timeout": 30, "render_js": true},
+	})
+	if err != nil || result.IsError {
+		t.Fatalf("fetch failed: %v, %v", err, result)
+	}
+	structured, _ := result.StructuredContent.(map[string]any)
+	if ignored := structured["ignored_arguments"]; !reflect.DeepEqual(ignored, []any{"render_js", "timeout"}) {
+		t.Fatalf("expected the unknown arguments to be listed as ignored, got %#v", ignored)
+	}
+	if results, _ := structured["results"].([]any); len(results) != 1 {
+		t.Fatalf("ignored arguments must not change the fetch, got %#v", structured["results"])
 	}
 }
 
