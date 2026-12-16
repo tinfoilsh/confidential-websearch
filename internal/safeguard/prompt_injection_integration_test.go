@@ -21,10 +21,7 @@ func newIntegrationClient(t *testing.T) *PromptInjectionClient {
 	if apiKey == "" {
 		t.Skip("TINFOIL_API_KEY not set, skipping integration test")
 	}
-	client, err := tinfoil.NewClientWithOptions(
-		tinfoil.WithTransport(tinfoil.TransportTLS),
-		tinfoil.WithOpenAIOptions(option.WithAPIKey(apiKey)),
-	)
+	client, err := tinfoil.NewClient(t.Context(), option.WithAPIKey(apiKey))
 	if err != nil {
 		t.Fatalf("failed to create Tinfoil client: %v", err)
 	}

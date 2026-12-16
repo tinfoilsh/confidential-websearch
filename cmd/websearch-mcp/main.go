@@ -80,10 +80,7 @@ func main() {
 		if strings.TrimSpace(cfg.ContextDevAPIKey) == "" {
 			log.Fatal("CONTEXT_DEV_API_KEY is required")
 		}
-		client, err := tinfoil.NewClientWithOptions(
-			tinfoil.WithTransport(tinfoil.TransportTLS),
-			tinfoil.WithOpenAIOptions(option.WithAPIKey(cfg.TinfoilAPIKey)),
-		)
+		client, err := tinfoil.NewClient(context.Background(), option.WithAPIKey(cfg.TinfoilAPIKey))
 		if err != nil {
 			log.Fatalf("Failed to create Tinfoil client: %v", err)
 		}

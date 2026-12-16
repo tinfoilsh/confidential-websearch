@@ -1,4 +1,4 @@
-cvm-version: 0.14.15
+cvm-version: 0.14.20
 cpus: 8
 memory: 16384
 
@@ -27,6 +27,7 @@ networks:
 
 shim:
   upstream-port: 8089
+  drain_connections: true
   paths:
     - /mcp
     - /health

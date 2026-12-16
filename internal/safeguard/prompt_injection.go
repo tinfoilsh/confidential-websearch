@@ -87,7 +87,7 @@ type PromptInjectionClient struct {
 }
 
 // NewPromptInjectionClient creates a prompt injection checker backed by a decision model.
-func NewPromptInjectionClient(tinfoil *tinfoil.Client, model string) *PromptInjectionClient {
+func NewPromptInjectionClient(tinfoil *tinfoil.OpenAIClient, model string) *PromptInjectionClient {
 	if model == "" {
 		model = DefaultModel
 	}
@@ -152,7 +152,7 @@ func (c *PromptInjectionClient) probability(ctx context.Context, content string,
 	return highest, nil
 }
 
-func decideInjection(ctx context.Context, client *tinfoil.Client, model, question, content string) (float64, error) {
+func decideInjection(ctx context.Context, client *tinfoil.OpenAIClient, model, question, content string) (float64, error) {
 	decision, err := client.Decisions.New(ctx, openai.DecisionNewParams{
 		Model: model,
 		Input: openai.DecisionNewParamsInputUnion{OfString: openai.String(content)},
