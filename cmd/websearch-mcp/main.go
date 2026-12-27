@@ -63,6 +63,9 @@ func main() {
 	)
 
 	if localTestMode {
+		if os.Getenv("ENABLE_DOWNLOAD_TOOL") == "" {
+			cfg.EnableDownloadTool = true
+		}
 		var piiRedactor safeguard.PIIRedactor
 		if cfg.PIIEnclave != "" {
 			pf, err := safeguard.NewPrivacyFilterClient(cfg.PIIEnclave, cfg.PIIRepo)

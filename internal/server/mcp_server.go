@@ -74,11 +74,7 @@ func NewMCPServer(svc *tools.Service, cfg *config.Config, descriptions config.To
 		return result, output, err
 	})
 
-	enableDownload := false
-	if cfg != nil {
-		enableDownload = cfg.EnableDownloadTool
-	}
-	if resolveSafetyFlag(request, HeaderEnableDownload, enableDownload) {
+	if cfg != nil && cfg.EnableDownloadTool && resolveSafetyFlag(request, HeaderEnableDownload, false) {
 		downloadSchema, err := permissiveSchema[DownloadArgs]()
 		if err != nil {
 			panic(fmt.Sprintf("building download input schema: %v", err))

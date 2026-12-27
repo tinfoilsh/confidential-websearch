@@ -1487,28 +1487,60 @@ func TestNewMCPServer_DownloadToolGatedByCapabilityHeader(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadToolDescriptions: %v", err)
 	}
-	svc := tools.NewService(&mockSearchProvider{}, &mockDownloader{}, &mockSafeguard{}, nil)
+	downloader := &mockDownloader{}
+	svc := tools.NewService(&mockSearchProvider{}, downloader, &mockSafeguard{}, nil)
 
-	defaultServer := NewMCPServer(svc, &config.Config{EnableFetchInjectionCheck: true}, descriptions, nil, "test", httptest.NewRequest(http.MethodPost, "/mcp", nil))
-	defaultSession := connectTestSession(t, defaultServer)
+	for _, tc := range []struct {
+		name         string
+		serverEnable bool
+		header       string
+		wantEnabled  bool
+	}{
+		{name: "server disabled with header true", serverEnable: false, header: "true", wantEnabled: false},
+		{name: "server enabled without header", serverEnable: true, header: "", wantEnabled: false},
+		{name: "server enabled with header false", serverEnable: true, header: "false", wantEnabled: false},
+		{name: "server enabled with header true", serverEnable: true, header: "true", wantEnabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+			if tc.header != "" {
+				req.Header.Set(HeaderEnableDownload, tc.header)
+			}
+			cfg := &config.Config{
+				EnableFetchInjectionCheck: true,
+				EnableDownloadTool:        tc.serverEnable,
+			}
+			srv := NewMCPServer(svc, cfg, descriptions, nil, "test", req)
+			session := connectTestSession(t, srv)
 
-	toolsList, err := defaultSession.ListTools(t.Context(), &mcp.ListToolsParams{})
-	if err != nil {
-		t.Fatalf("ListTools without header: %v", err)
-	}
-	for _, tool := range toolsList.Tools {
-		if tool.Name == "download" {
-			t.Fatal("download tool must not be advertised without X-Tinfoil-Tool-Download: true")
-		}
-	}
-	if len(toolsList.Tools) != 2 {
-		t.Fatalf("expected only search and fetch (2 tools), got %d", len(toolsList.Tools))
-	}
-	if _, err := defaultSession.CallTool(t.Context(), &mcp.CallToolParams{
-		Name:      "download",
-		Arguments: DownloadArgs{URL: "https://sec.gov/10k.pdf"},
-	}); err == nil {
-		t.Fatal("calling download must fail when capability header is absent")
+			toolsList, err := session.ListTools(t.Context(), &mcp.ListToolsParams{})
+			if err != nil {
+				t.Fatalf("ListTools: %v", err)
+			}
+			hasDownload := false
+			for _, tool := range toolsList.Tools {
+				if tool.Name == "download" {
+					hasDownload = true
+				}
+			}
+			if hasDownload != tc.wantEnabled {
+				t.Fatalf("download advertised = %v, want %v", hasDownload, tc.wantEnabled)
+			}
+
+			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+				Name:      "download",
+				Arguments: DownloadArgs{URL: "https://sec.gov/10k.pdf"},
+			})
+			if !tc.wantEnabled {
+				if err == nil {
+					t.Fatal("calling download must fail when not enabled by both server config and request header")
+				}
+				return
+			}
+			if err != nil || res.IsError {
+				t.Fatalf("expected download to succeed when both gates are enabled, err=%v res=%+v", err, res)
+			}
+		})
 	}
 }
 
@@ -1540,7 +1572,7 @@ func TestNewMCPServer_DownloadToolDiscoveryAndIgnoredArguments(t *testing.T) {
 	svc := tools.NewService(nil, downloader, &mockSafeguard{}, nil)
 	optInReq := httptest.NewRequest(http.MethodPost, "/mcp", nil)
 	optInReq.Header.Set(HeaderEnableDownload, "true")
-	server := NewMCPServer(svc, &config.Config{EnableFetchInjectionCheck: true}, descriptions, nil, "test", optInReq)
+	server := NewMCPServer(svc, &config.Config{EnableFetchInjectionCheck: true, EnableDownloadTool: true}, descriptions, nil, "test", optInReq)
 	session := connectTestSession(t, server)
 
 	toolsList, err := session.ListTools(t.Context(), &mcp.ListToolsParams{})
@@ -1625,9 +1657,12 @@ func TestMCPHTTP_DownloadInjectionScreeningFailClosedAndUsage(t *testing.T) {
 		}
 	}
 
-	callDownloadHTTP := func(t *testing.T, svc *tools.Service, reporter *usage.Reporter, args map[string]any, headers map[string]string) (mcp.CallToolResult, json.RawMessage, string) {
+	callDownloadHTTPWithConfig := func(t *testing.T, svc *tools.Service, enableDownload bool, reporter *usage.Reporter, args map[string]any, headers map[string]string) (mcp.CallToolResult, json.RawMessage, string) {
 		t.Helper()
-		cfg := &config.Config{EnableFetchInjectionCheck: true}
+		cfg := &config.Config{
+			EnableFetchInjectionCheck: true,
+			EnableDownloadTool:        enableDownload,
+		}
 		handler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 			return NewMCPServer(svc, cfg, config.ToolDescriptions{Search: "s", Fetch: "f", Download: "d"}, reporter, "test", r)
 		}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
@@ -1666,6 +1701,23 @@ func TestMCPHTTP_DownloadInjectionScreeningFailClosedAndUsage(t *testing.T) {
 		}
 		return env.Result, env.Error, rec.Body.String()
 	}
+
+	callDownloadHTTP := func(t *testing.T, svc *tools.Service, reporter *usage.Reporter, args map[string]any, headers map[string]string) (mcp.CallToolResult, json.RawMessage, string) {
+		t.Helper()
+		return callDownloadHTTPWithConfig(t, svc, true, reporter, args, headers)
+	}
+
+	t.Run("HTTP call with server EnableDownloadTool false is rejected even with header", func(t *testing.T) {
+		dl := newDownloader()
+		svc := tools.NewService(nil, dl, &mockSafeguard{}, nil)
+		_, protoErr, _ := callDownloadHTTPWithConfig(t, svc, false, nil, map[string]any{"url": cleanCSVURL}, nil)
+		if len(protoErr) == 0 {
+			t.Fatal("expected JSON-RPC error when server EnableDownloadTool is false")
+		}
+		if len(dl.downloaded) != 0 {
+			t.Fatalf("expected download not to run when server EnableDownloadTool is false, got %v", dl.downloaded)
+		}
+	})
 
 	t.Run("HTTP call without X-Tinfoil-Tool-Download is rejected", func(t *testing.T) {
 		dl := newDownloader()
