@@ -32,6 +32,10 @@ func NewMCPServer(svc *tools.Service, cfg *config.Config, descriptions config.To
 	if err != nil {
 		panic(fmt.Sprintf("building fetch input schema: %v", err))
 	}
+	downloadSchema, err := permissiveSchema[DownloadArgs]()
+	if err != nil {
+		panic(fmt.Sprintf("building download input schema: %v", err))
+	}
 	searchOutputSchema, err := jsonschema.For[SearchResult](nil)
 	if err != nil {
 		panic(fmt.Sprintf("building search output schema: %v", err))
@@ -71,6 +75,26 @@ func NewMCPServer(svc *tools.Service, cfg *config.Config, descriptions config.To
 			return result, nil, err
 		}
 		output.IgnoredArguments = ignoredArguments(req.Params.Arguments, fetchSchema)
+		return result, output, err
+	})
+
+	downloadOutputSchema, err := jsonschema.For[DownloadToolResult](nil)
+	if err != nil {
+		panic(fmt.Sprintf("building download output schema: %v", err))
+	}
+	downloadHandler := instrumentTool("download", newDownloadHandlerWithUsage(svc, cfg, reporter, request))
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:         "download",
+		Description:  descriptions.Download,
+		InputSchema:  downloadSchema,
+		OutputSchema: downloadOutputSchema,
+	}, func(ctx context.Context, req *mcp.CallToolRequest, args DownloadArgs) (*mcp.CallToolResult, any, error) {
+		result, output, err := downloadHandler(ctx, req, args)
+		if result != nil && result.IsError {
+			return result, nil, err
+		}
+		output.IgnoredArguments = ignoredArguments(req.Params.Arguments, downloadSchema)
 		return result, output, err
 	})
 
@@ -137,6 +161,16 @@ func newFetchHandlerWithUsage(svc *tools.Service, cfg *config.Config, reporter *
 	return func(ctx context.Context, req *mcp.CallToolRequest, args FetchArgs) (*mcp.CallToolResult, FetchResult, error) {
 		if err := reporter.ReportSession(ctx, httpReq); err != nil {
 			return nil, FetchResult{}, err
+		}
+		return inner(ctx, req, args)
+	}
+}
+
+func newDownloadHandlerWithUsage(svc *tools.Service, cfg *config.Config, reporter *usage.Reporter, httpReq *http.Request) mcp.ToolHandlerFor[DownloadArgs, DownloadToolResult] {
+	inner := newDownloadHandler(svc, cfg, httpReq)
+	return func(ctx context.Context, req *mcp.CallToolRequest, args DownloadArgs) (*mcp.CallToolResult, DownloadToolResult, error) {
+		if err := reporter.ReportSession(ctx, httpReq); err != nil {
+			return nil, DownloadToolResult{}, err
 		}
 		return inner(ctx, req, args)
 	}

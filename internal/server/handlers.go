@@ -97,6 +97,19 @@ type FetchResult struct {
 	IgnoredArguments []string                         `json:"ignored_arguments,omitempty" jsonschema:"Arguments of this call that the fetch tool does not accept, sorted. They had no effect. Absent when every argument was used."`
 }
 
+type DownloadArgs struct {
+	URL             string   `json:"url" jsonschema:"HTTP or HTTPS URL of the file or page to download with zero data retention."`
+	AllowedDomains  []string `json:"allowed_domains,omitempty" jsonschema:"If set, reject the URL when its host is not in the list or a subdomain of a listed domain."`
+	ExcludedDomains []string `json:"excluded_domains,omitempty" jsonschema:"If set, reject the URL when its host is in the list or is a subdomain of a listed domain."`
+	MaxBytes        int      `json:"max_bytes,omitempty" jsonschema:"Maximum decoded file size in bytes (1-16777216). Omit or set to 0 for the default (16777216)."`
+}
+
+type DownloadToolResult struct {
+	Result           fetch.DownloadResult             `json:"result"`
+	PromptInjection  safeguard.PromptInjectionSummary `json:"prompt_injection" jsonschema:"Summary of prompt-injection screening for the downloaded file."`
+	IgnoredArguments []string                         `json:"ignored_arguments,omitempty" jsonschema:"Arguments of this call that the download tool does not accept, sorted. They had no effect. Absent when every argument was used."`
+}
+
 func newSearchHandler(svc *tools.Service, cfg *config.Config, httpReq *http.Request) mcp.ToolHandlerFor[SearchArgs, SearchResult] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, args SearchArgs) (*mcp.CallToolResult, SearchResult, error) {
 		if args.Query == "" {
@@ -237,6 +250,64 @@ func newFetchHandler(svc *tools.Service, cfg *config.Config, httpReq *http.Reque
 			PromptInjection: outcome.PromptInjection,
 		}, nil
 	}
+}
+
+func newDownloadHandler(svc *tools.Service, cfg *config.Config, httpReq *http.Request) mcp.ToolHandlerFor[DownloadArgs, DownloadToolResult] {
+	return func(ctx context.Context, req *mcp.CallToolRequest, args DownloadArgs) (*mcp.CallToolResult, DownloadToolResult, error) {
+		if strings.TrimSpace(args.URL) == "" {
+			return nil, DownloadToolResult{}, fmt.Errorf("the 'url' parameter is required: provide a valid HTTP or HTTPS URL to download")
+		}
+		if err := validateDownloadURL(args.URL); err != nil {
+			return nil, DownloadToolResult{}, err
+		}
+		if args.MaxBytes < 0 {
+			return nil, DownloadToolResult{}, fmt.Errorf("'max_bytes' must be non-negative; use 0 to apply the default")
+		}
+		if args.MaxBytes > fetch.MaxDownloadBytes {
+			return nil, DownloadToolResult{}, fmt.Errorf("'max_bytes' must not exceed %d", fetch.MaxDownloadBytes)
+		}
+
+		injectionEnabled := resolveSafetyFlag(httpReq, headerInjectionCheck, cfg.EnableFetchInjectionCheck)
+		allowed, rejected := splitAllowedURLs([]string{args.URL}, normalizeDomains(args.AllowedDomains), normalizeDomains(args.ExcludedDomains))
+		if len(allowed) == 0 {
+			return nil, DownloadToolResult{
+				Result: fetch.DownloadResult{
+					URL:    args.URL,
+					Status: fetch.FetchStatusFailed,
+					Error:  rejected[0].Error,
+				},
+				PromptInjection: safeguard.SummarizeInjectionChecks(injectionEnabled, 0, 0),
+			}, nil
+		}
+
+		outcome, err := svc.Download(ctx, allowed[0], tools.Options{
+			PIICheckEnabled:       false,
+			InjectionCheckEnabled: injectionEnabled,
+		}, args.MaxBytes)
+		if err != nil {
+			if errors.Is(err, tools.ErrInjectionCheckUnavailable) {
+				return &mcp.CallToolResult{
+					IsError:           true,
+					Content:           []mcp.Content{&mcp.TextContent{Text: injectionUnavailableError}},
+					StructuredContent: map[string]any{errorCodeField: errorCodeInjectionUnavail},
+				}, DownloadToolResult{}, nil
+			}
+			return nil, DownloadToolResult{}, err
+		}
+
+		return nil, DownloadToolResult{
+			Result:          outcome.Result,
+			PromptInjection: outcome.PromptInjection,
+		}, nil
+	}
+}
+
+func validateDownloadURL(raw string) error {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return fmt.Errorf("invalid 'url' %q: expected a valid HTTP or HTTPS URL without credentials", raw)
+	}
+	return nil
 }
 
 // parseContentMode normalizes the optional content_mode argument into the

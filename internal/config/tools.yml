@@ -28,3 +28,15 @@ tools:
       []string, max 20); allowed_domains ([]string); excluded_domains
       ([]string); max_content_chars (int, default 50000, -1 for no limit). Unknown
       arguments are ignored and listed in the result's ignored_arguments.
+
+  download:
+    description: >-
+      Download a single web URL as raw file bytes (base64-encoded) with zero
+      data retention, along with its content type, byte length, SHA-256
+      digest, and an optional rendered markdown preview when available. Use
+      this to retrieve primary files and datasets such as PDFs, CSV/TSV/JSON/XML
+      files, XLSX spreadsheets, and HTML filings without connecting directly to
+      the origin. Accepted arguments: url (required, string); allowed_domains
+      ([]string); excluded_domains ([]string); max_bytes (int, default 16777216,
+      max 16777216). Unknown arguments are ignored and listed in the result's
+      ignored_arguments.
