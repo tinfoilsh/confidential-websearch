@@ -2,24 +2,36 @@ package fetch
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	contextdev "github.com/context-dot-dev/context-go-sdk/v2"
 	"github.com/context-dot-dev/context-go-sdk/v2/option"
 )
 
 const (
-	maxConcurrentScrapes = 20
-	scrapeRetries        = 0
-	freshPageAgeMs       = 0
-	zdrHeader            = "X-Context-ZDR"
-	zdrConfirmed         = "true"
-	zdrCacheStatus       = "zdr"
-	emptyContentError    = "empty content returned"
+	maxConcurrentScrapes     = 20
+	scrapeRetries            = 0
+	freshPageAgeMs           = 0
+	zdrHeader                = "X-Context-ZDR"
+	zdrConfirmed             = "true"
+	zdrCacheStatus           = "zdr"
+	emptyContentError        = EmptyContentError
+	maxDownloadResponseBytes = 32 * 1024 * 1024
+	downloadTimeout          = 60 * time.Second
 )
+
+type scrapeResponseLimitKey struct{}
+
+func withScrapeResponseLimit(ctx context.Context, limit int64) context.Context {
+	return context.WithValue(ctx, scrapeResponseLimitKey{}, limit)
+}
 
 type ContextDevFetcher struct {
 	web   contextdev.WebService
@@ -47,9 +59,13 @@ func newContextDevFetcher(apiKey string, endpoint option.RequestOption) *Context
 }
 
 func limitScrapeResponse(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+	limit := int64(maxResponseBytes)
+	if custom, ok := req.Context().Value(scrapeResponseLimitKey{}).(int64); ok && custom > 0 {
+		limit = custom
+	}
 	resp, err := next(req)
 	if err == nil {
-		resp.Body = http.MaxBytesReader(nil, resp.Body, maxResponseBytes)
+		resp.Body = http.MaxBytesReader(nil, resp.Body, limit)
 	}
 	return resp, err
 }
@@ -127,4 +143,90 @@ func (f *ContextDevFetcher) scrape(ctx context.Context, target string, maxChars 
 	}
 	content, truncated := TruncateTo(text, maxChars)
 	return URLResult{Status: FetchStatusCompleted, Content: content, Truncated: truncated}
+}
+
+func (f *ContextDevFetcher) DownloadURL(ctx context.Context, rawURL string, opts DownloadOptions) DownloadResult {
+	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
+	defer cancel()
+
+	target, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || target.Hostname() == "" || target.User != nil || (target.Scheme != "https" && target.Scheme != "http") {
+		return DownloadResult{URL: rawURL, Status: FetchStatusFailed, Error: fetchProviderError}
+	}
+	target.Fragment = ""
+
+	effectiveMaxBytes := opts.MaxBytes
+	if effectiveMaxBytes <= 0 {
+		effectiveMaxBytes = DefaultMaxDownloadBytes
+	}
+	if effectiveMaxBytes > MaxDownloadBytes {
+		effectiveMaxBytes = MaxDownloadBytes
+	}
+
+	result := f.download(ctx, target.String(), effectiveMaxBytes)
+	result.URL = rawURL
+	return result
+}
+
+func (f *ContextDevFetcher) download(ctx context.Context, target string, maxBytes int) DownloadResult {
+	failed := DownloadResult{Status: FetchStatusFailed, Error: fetchProviderError}
+	select {
+	case f.slots <- struct{}{}:
+		defer func() { <-f.slots }()
+	case <-ctx.Done():
+		return failed
+	}
+
+	var resp *http.Response
+	scrapeCtx := withScrapeResponseLimit(ctx, maxDownloadResponseBytes)
+	page, err := f.web.Scrape(scrapeCtx, contextdev.WebScrapeParams{
+		URL:      target,
+		Formats:  contextdev.WebScrapeParamsFormats{Bytes: contextdev.Bool(true), Markdown: contextdev.Bool(true)},
+		Zdr:      contextdev.WebScrapeParamsZdrEnabled,
+		MaxAgeMs: contextdev.Int(freshPageAgeMs),
+	}, option.WithResponseInto(&resp))
+	if err != nil || page == nil || resp == nil || resp.StatusCode != http.StatusOK || resp.Header.Get(zdrHeader) != zdrConfirmed {
+		return failed
+	}
+	cache := page.CacheMetadata
+	if cache.Status != zdrCacheStatus || !cache.JSON.AgeMs.Valid() || cache.AgeMs != freshPageAgeMs {
+		return failed
+	}
+	if !page.Bytes.Requested || !page.Bytes.Success {
+		return failed
+	}
+	encoded := strings.TrimSpace(page.Bytes.Data.Base64)
+	if encoded == "" {
+		return DownloadResult{Status: FetchStatusFailed, Error: emptyContentError}
+	}
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return failed
+	}
+	if len(raw) == 0 {
+		return DownloadResult{Status: FetchStatusFailed, Error: emptyContentError}
+	}
+	if len(raw) > maxBytes {
+		return DownloadResult{Status: FetchStatusFailed, Error: DownloadTooLargeError}
+	}
+
+	var markdown string
+	var truncated bool
+	if page.Markdown.Requested && page.Markdown.Success {
+		if text := strings.TrimSpace(page.Markdown.Data); text != "" {
+			markdown, truncated = TruncateTo(text, DefaultMaxContentLength)
+		}
+	}
+
+	sum := sha256.Sum256(raw)
+	return DownloadResult{
+		FinalURL:    strings.TrimSpace(page.URL),
+		Status:      FetchStatusCompleted,
+		ContentType: strings.TrimSpace(page.Bytes.Data.ContentType),
+		SizeBytes:   len(raw),
+		SHA256:      hex.EncodeToString(sum[:]),
+		Base64:      base64.StdEncoding.EncodeToString(raw),
+		Markdown:    markdown,
+		Truncated:   truncated,
+	}
 }
