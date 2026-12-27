@@ -381,6 +381,13 @@ func (s *Service) synthesizeDownload(ctx context.Context, rawURL string, maxByte
 			Error:  errMsg,
 		}
 	}
+	if fetched[0].Truncated {
+		return fetch.DownloadResult{
+			URL:    rawURL,
+			Status: fetch.FetchStatusFailed,
+			Error:  fetch.DownloadTooLargeError,
+		}
+	}
 
 	raw := []byte(fetched[0].Content)
 	if len(raw) == 0 {

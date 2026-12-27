@@ -26,6 +26,7 @@ import (
 const (
 	headerPIICheck            = "X-Tinfoil-Tool-PII-Check"
 	headerInjectionCheck      = "X-Tinfoil-Tool-Injection-Check"
+	HeaderEnableDownload      = "X-Tinfoil-Tool-Download"
 	searchProviderError       = "search provider unavailable; retry after a short delay"
 	injectionUnavailableError = "prompt injection check unavailable"
 	piiUnavailableError       = "PII check unavailable"
@@ -439,7 +440,7 @@ func hostAllowed(rawURL string, allowedDomains []string) bool {
 	if err != nil {
 		return false
 	}
-	host := strings.ToLower(parsed.Hostname())
+	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
 	if host == "" {
 		return false
 	}

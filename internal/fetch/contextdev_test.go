@@ -230,9 +230,9 @@ func TestContextDevDownloadSucceedsWithoutMarkdownPreview(t *testing.T) {
 }
 
 func TestContextDevDownloadAllowsLargeEnvelopeWhilePreservingFetchCap(t *testing.T) {
-	const largeFileBytes = 9 * 1024 * 1024
-	raw := bytes.Repeat([]byte("A"), largeFileBytes)
+	raw := bytes.Repeat([]byte("A"), MaxDownloadBytes)
 	encoded := base64.StdEncoding.EncodeToString(raw)
+	largeMarkdown := strings.Repeat("M", 12*1024*1024)
 
 	f := testContextDev(t, func(w http.ResponseWriter, r *http.Request) {
 		var req map[string]any
@@ -242,15 +242,15 @@ func TestContextDevDownloadAllowsLargeEnvelopeWhilePreservingFetchCap(t *testing
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Context-ZDR", "true")
 		if formats["bytes"] == true {
-			_, _ = fmt.Fprintf(w, `{"url":"https://example.com/dataset.bin","bytes":{"requested":true,"success":true,"data":{"base64":%q,"contentType":"application/octet-stream"}},"markdown":{"requested":true,"success":false},"cache_metadata":{"status":"zdr","age_ms":0}}`, encoded)
+			_, _ = fmt.Fprintf(w, `{"url":"https://example.com/dataset.bin","bytes":{"requested":true,"success":true,"data":{"base64":%q,"contentType":"application/octet-stream"}},"markdown":{"requested":true,"success":true,"data":%q},"cache_metadata":{"status":"zdr","age_ms":0}}`, encoded, largeMarkdown)
 			return
 		}
 		_, _ = io.WriteString(w, scrapeResponse+strings.Repeat(" ", maxResponseBytes))
 	})
 
 	dl := f.DownloadURL(t.Context(), "https://example.com/dataset.bin", DownloadOptions{})
-	if dl.Status != FetchStatusCompleted || dl.SizeBytes != largeFileBytes {
-		t.Fatalf("expected 9 MiB download to succeed under 32 MiB envelope cap, got status=%q err=%q size=%d", dl.Status, dl.Error, dl.SizeBytes)
+	if dl.Status != FetchStatusCompleted || dl.SizeBytes != MaxDownloadBytes || !dl.Truncated {
+		t.Fatalf("expected 16 MiB download with 12 MiB markdown (~33.4 MiB envelope) to succeed under 48 MiB envelope cap, got status=%q err=%q size=%d truncated=%v", dl.Status, dl.Error, dl.SizeBytes, dl.Truncated)
 	}
 
 	scrape := f.FetchURLResults(t.Context(), []string{"https://example.com/page"})[0]

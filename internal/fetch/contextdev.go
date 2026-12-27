@@ -23,7 +23,7 @@ const (
 	zdrConfirmed             = "true"
 	zdrCacheStatus           = "zdr"
 	emptyContentError        = EmptyContentError
-	maxDownloadResponseBytes = 32 * 1024 * 1024
+	maxDownloadResponseBytes = 48 * 1024 * 1024
 	downloadTimeout          = 60 * time.Second
 )
 
@@ -111,30 +111,35 @@ func (f *ContextDevFetcher) FetchURLResultsWithOptions(ctx context.Context, urls
 	return results
 }
 
-func (f *ContextDevFetcher) scrape(ctx context.Context, target string, maxChars int) URLResult {
-	failed := URLResult{Status: FetchStatusFailed, Error: fetchProviderError}
+func (f *ContextDevFetcher) scrapeWithZDR(ctx context.Context, target string, formats contextdev.WebScrapeParamsFormats) (*contextdev.WebScrapeResponse, bool) {
 	select {
 	case f.slots <- struct{}{}:
 		defer func() { <-f.slots }()
 	case <-ctx.Done():
-		return failed
+		return nil, false
 	}
 
 	var resp *http.Response
 	page, err := f.web.Scrape(ctx, contextdev.WebScrapeParams{
 		URL:      target,
-		Formats:  contextdev.WebScrapeParamsFormats{Markdown: contextdev.Bool(true)},
+		Formats:  formats,
 		Zdr:      contextdev.WebScrapeParamsZdrEnabled,
 		MaxAgeMs: contextdev.Int(freshPageAgeMs),
 	}, option.WithResponseInto(&resp))
 	if err != nil || page == nil || resp == nil || resp.StatusCode != http.StatusOK || resp.Header.Get(zdrHeader) != zdrConfirmed {
-		return failed
+		return nil, false
 	}
 	cache := page.CacheMetadata
 	if cache.Status != zdrCacheStatus || !cache.JSON.AgeMs.Valid() || cache.AgeMs != freshPageAgeMs {
-		return failed
+		return nil, false
 	}
-	if !page.Markdown.Requested || !page.Markdown.Success {
+	return page, true
+}
+
+func (f *ContextDevFetcher) scrape(ctx context.Context, target string, maxChars int) URLResult {
+	failed := URLResult{Status: FetchStatusFailed, Error: fetchProviderError}
+	page, ok := f.scrapeWithZDR(ctx, target, contextdev.WebScrapeParamsFormats{Markdown: contextdev.Bool(true)})
+	if !ok || !page.Markdown.Requested || !page.Markdown.Success {
 		return failed
 	}
 	text := strings.TrimSpace(page.Markdown.Data)
@@ -170,29 +175,12 @@ func (f *ContextDevFetcher) DownloadURL(ctx context.Context, rawURL string, opts
 
 func (f *ContextDevFetcher) download(ctx context.Context, target string, maxBytes int) DownloadResult {
 	failed := DownloadResult{Status: FetchStatusFailed, Error: fetchProviderError}
-	select {
-	case f.slots <- struct{}{}:
-		defer func() { <-f.slots }()
-	case <-ctx.Done():
-		return failed
-	}
-
-	var resp *http.Response
 	scrapeCtx := withScrapeResponseLimit(ctx, maxDownloadResponseBytes)
-	page, err := f.web.Scrape(scrapeCtx, contextdev.WebScrapeParams{
-		URL:      target,
-		Formats:  contextdev.WebScrapeParamsFormats{Bytes: contextdev.Bool(true), Markdown: contextdev.Bool(true)},
-		Zdr:      contextdev.WebScrapeParamsZdrEnabled,
-		MaxAgeMs: contextdev.Int(freshPageAgeMs),
-	}, option.WithResponseInto(&resp))
-	if err != nil || page == nil || resp == nil || resp.StatusCode != http.StatusOK || resp.Header.Get(zdrHeader) != zdrConfirmed {
-		return failed
-	}
-	cache := page.CacheMetadata
-	if cache.Status != zdrCacheStatus || !cache.JSON.AgeMs.Valid() || cache.AgeMs != freshPageAgeMs {
-		return failed
-	}
-	if !page.Bytes.Requested || !page.Bytes.Success {
+	page, ok := f.scrapeWithZDR(scrapeCtx, target, contextdev.WebScrapeParamsFormats{
+		Bytes:    contextdev.Bool(true),
+		Markdown: contextdev.Bool(true),
+	})
+	if !ok || !page.Bytes.Requested || !page.Bytes.Success {
 		return failed
 	}
 	encoded := strings.TrimSpace(page.Bytes.Data.Base64)

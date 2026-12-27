@@ -632,8 +632,11 @@ func TestHostAllowed(t *testing.T) {
 		expected bool
 	}{
 		{"https://python.org/about", []string{"python.org"}, true},
+		{"https://python.org./about", []string{"python.org"}, true},
 		{"https://docs.python.org/tutorial", []string{"python.org"}, true},
+		{"https://docs.python.org./tutorial", []string{"python.org"}, true},
 		{"https://python.org.attacker.com", []string{"python.org"}, false},
+		{"https://python.org.attacker.com./", []string{"python.org"}, false},
 		{"https://evil.example.com", []string{"python.org"}, false},
 		{"https://api.bbc.co.uk/news", []string{"bbc.co.uk"}, true},
 		{"not a url", []string{"python.org"}, false},
@@ -1410,6 +1413,14 @@ func TestDownloadHandler_DomainFilteringAndMaxBytes(t *testing.T) {
 			wantDownloaded: true,
 		},
 		{
+			name: "allowed trailing-dot FQDN passes",
+			args: DownloadArgs{
+				URL:            "https://data.sec.gov./api/xbrl/companyfacts.json",
+				AllowedDomains: []string{"sec.gov"},
+			},
+			wantDownloaded: true,
+		},
+		{
 			name: "outside allowed_domains is rejected",
 			args: DownloadArgs{
 				URL:            "https://evil.example.com/filing.pdf",
@@ -1471,6 +1482,36 @@ func TestDownloadHandler_DomainFilteringAndMaxBytes(t *testing.T) {
 	}
 }
 
+func TestNewMCPServer_DownloadToolGatedByCapabilityHeader(t *testing.T) {
+	descriptions, err := config.LoadToolDescriptions()
+	if err != nil {
+		t.Fatalf("LoadToolDescriptions: %v", err)
+	}
+	svc := tools.NewService(&mockSearchProvider{}, &mockDownloader{}, &mockSafeguard{}, nil)
+
+	defaultServer := NewMCPServer(svc, &config.Config{EnableFetchInjectionCheck: true}, descriptions, nil, "test", httptest.NewRequest(http.MethodPost, "/mcp", nil))
+	defaultSession := connectTestSession(t, defaultServer)
+
+	toolsList, err := defaultSession.ListTools(t.Context(), &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools without header: %v", err)
+	}
+	for _, tool := range toolsList.Tools {
+		if tool.Name == "download" {
+			t.Fatal("download tool must not be advertised without X-Tinfoil-Tool-Download: true")
+		}
+	}
+	if len(toolsList.Tools) != 2 {
+		t.Fatalf("expected only search and fetch (2 tools), got %d", len(toolsList.Tools))
+	}
+	if _, err := defaultSession.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "download",
+		Arguments: DownloadArgs{URL: "https://sec.gov/10k.pdf"},
+	}); err == nil {
+		t.Fatal("calling download must fail when capability header is absent")
+	}
+}
+
 func TestNewMCPServer_DownloadToolDiscoveryAndIgnoredArguments(t *testing.T) {
 	descriptions, err := config.LoadToolDescriptions()
 	if err != nil {
@@ -1497,7 +1538,9 @@ func TestNewMCPServer_DownloadToolDiscoveryAndIgnoredArguments(t *testing.T) {
 		},
 	}
 	svc := tools.NewService(nil, downloader, &mockSafeguard{}, nil)
-	server := NewMCPServer(svc, &config.Config{EnableFetchInjectionCheck: true}, descriptions, nil, "test", nil)
+	optInReq := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	optInReq.Header.Set(HeaderEnableDownload, "true")
+	server := NewMCPServer(svc, &config.Config{EnableFetchInjectionCheck: true}, descriptions, nil, "test", optInReq)
 	session := connectTestSession(t, server)
 
 	toolsList, err := session.ListTools(t.Context(), &mcp.ListToolsParams{})
@@ -1601,7 +1644,12 @@ func TestMCPHTTP_DownloadInjectionScreeningFailClosedAndUsage(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(string(body)))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set(HeaderEnableDownload, "true")
 		for k, v := range headers {
+			if v == "" {
+				req.Header.Del(k)
+				continue
+			}
 			req.Header.Set(k, v)
 		}
 		rec := httptest.NewRecorder()
@@ -1618,6 +1666,18 @@ func TestMCPHTTP_DownloadInjectionScreeningFailClosedAndUsage(t *testing.T) {
 		}
 		return env.Result, env.Error, rec.Body.String()
 	}
+
+	t.Run("HTTP call without X-Tinfoil-Tool-Download is rejected", func(t *testing.T) {
+		dl := newDownloader()
+		svc := tools.NewService(nil, dl, &mockSafeguard{}, nil)
+		_, protoErr, _ := callDownloadHTTP(t, svc, nil, map[string]any{"url": cleanCSVURL}, map[string]string{HeaderEnableDownload: ""})
+		if len(protoErr) == 0 {
+			t.Fatal("expected JSON-RPC error when calling download without opt-in header")
+		}
+		if len(dl.downloaded) != 0 {
+			t.Fatalf("expected download not to run without opt-in header, got %v", dl.downloaded)
+		}
+	})
 
 	t.Run("UTF-8 CSV without markdown is screened and blocked on injection", func(t *testing.T) {
 		svc := tools.NewService(nil, newDownloader(), &mockSafeguard{

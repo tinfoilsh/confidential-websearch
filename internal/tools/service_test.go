@@ -839,4 +839,18 @@ func TestDownload_SynthesizesFromLegacyFetcher(t *testing.T) {
 	if tooLarge.Result.Status != fetch.FetchStatusFailed || tooLarge.Result.Error != fetch.DownloadTooLargeError || tooLarge.Result.Base64 != "" {
 		t.Fatalf("expected synthesized download to enforce maxBytes, got %+v", tooLarge.Result)
 	}
+
+	truncatedFetcher := &stubFetcher{
+		results: []fetch.URLResult{
+			{URL: targetURL, Status: fetch.FetchStatusCompleted, Content: body, Truncated: true},
+		},
+	}
+	truncatedService := NewService(nil, truncatedFetcher, &stubSafeguard{}, nil)
+	truncatedOutcome, err := truncatedService.Download(context.Background(), targetURL, Options{InjectionCheckEnabled: true}, 0)
+	if err != nil {
+		t.Fatalf("unexpected error on truncated synthesized download: %v", err)
+	}
+	if truncatedOutcome.Result.Status != fetch.FetchStatusFailed || truncatedOutcome.Result.Error != fetch.DownloadTooLargeError || truncatedOutcome.Result.Base64 != "" || truncatedOutcome.Result.SHA256 != "" {
+		t.Fatalf("expected truncated fallback fetch to fail closed instead of hashing partial content, got %+v", truncatedOutcome.Result)
+	}
 }
