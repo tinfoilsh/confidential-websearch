@@ -18,6 +18,14 @@ const (
 	DefaultMaxContentLength = 50000
 	// NoContentLengthLimit disables per-page character truncation.
 	NoContentLengthLimit = -1
+	// DefaultMaxDownloadBytes is the default raw file size cap for downloads.
+	DefaultMaxDownloadBytes = 16 * 1024 * 1024
+	// MaxDownloadBytes is the hard raw file size cap for downloads.
+	MaxDownloadBytes = 16 * 1024 * 1024
+	// EmptyContentError is reported when an upstream response contains no body.
+	EmptyContentError = "empty content returned"
+	// DownloadTooLargeError is reported when a downloaded file exceeds the byte limit.
+	DownloadTooLargeError = "file exceeds maximum download size"
 	// maxContentLength caps the per-page text returned to callers.
 	maxContentLength = DefaultMaxContentLength
 	truncationNotice = "\n\n[content truncated]"
@@ -57,6 +65,26 @@ type URLResult struct {
 	URL            string `json:"url"`
 	Status         string `json:"status"`
 	Content        string `json:"content,omitempty"`
+	Truncated      bool   `json:"truncated,omitempty"`
+	Error          string `json:"error,omitempty"`
+	InjectionCheck string `json:"injection_check,omitempty"`
+}
+
+// DownloadOptions configures a URL download call.
+type DownloadOptions struct {
+	MaxBytes int
+}
+
+// DownloadResult represents a downloaded file and its metadata.
+type DownloadResult struct {
+	URL            string `json:"url"`
+	FinalURL       string `json:"final_url,omitempty"`
+	Status         string `json:"status"`
+	ContentType    string `json:"content_type,omitempty"`
+	SizeBytes      int    `json:"size_bytes,omitempty"`
+	SHA256         string `json:"sha256,omitempty"`
+	Base64         string `json:"base64,omitempty"`
+	Markdown       string `json:"markdown,omitempty"`
 	Truncated      bool   `json:"truncated,omitempty"`
 	Error          string `json:"error,omitempty"`
 	InjectionCheck string `json:"injection_check,omitempty"`
@@ -139,7 +167,7 @@ func (f *Fetcher) FetchURLResultsWithOptions(ctx context.Context, urls []string,
 	for i, rawURL := range urls {
 		text := strings.TrimSpace(contents[rawURL])
 		if text == "" {
-			results[i].Error = "empty content returned"
+			results[i].Error = EmptyContentError
 			continue
 		}
 		results[i].Status = FetchStatusCompleted

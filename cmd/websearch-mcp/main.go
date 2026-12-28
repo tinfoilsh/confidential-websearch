@@ -63,6 +63,9 @@ func main() {
 	)
 
 	if localTestMode {
+		if os.Getenv("ENABLE_DOWNLOAD_TOOL") == "" {
+			cfg.EnableDownloadTool = true
+		}
 		var piiRedactor safeguard.PIIRedactor
 		if cfg.PIIEnclave != "" {
 			pf, err := safeguard.NewPrivacyFilterClient(cfg.PIIEnclave, cfg.PIIRepo)
@@ -128,6 +131,7 @@ func main() {
 		mux.HandleFunc("/debug/last-call", func(w http.ResponseWriter, r *http.Request) {
 			searchAt, query, opts := recorder.LastSearch()
 			fetchAt, urls, fetchMaxChars := recorder.LastFetch()
+			downloadAt, downloadURL, downloadMaxBytes := recorder.LastDownload()
 			payload := map[string]any{
 				"search": map[string]any{
 					"observed_at":           searchAt.Format(time.RFC3339Nano),
@@ -146,6 +150,11 @@ func main() {
 					"observed_at":       fetchAt.Format(time.RFC3339Nano),
 					"urls":              urls,
 					"max_content_chars": fetchMaxChars,
+				},
+				"download": map[string]any{
+					"observed_at": downloadAt.Format(time.RFC3339Nano),
+					"url":         downloadURL,
+					"max_bytes":   downloadMaxBytes,
 				},
 			}
 			w.Header().Set("Content-Type", "application/json")

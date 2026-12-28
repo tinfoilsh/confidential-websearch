@@ -2,7 +2,11 @@ package localtest
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -59,6 +63,10 @@ type CallRecorder struct {
 	lastFetchAt       time.Time
 	lastFetchURLs     []string
 	lastFetchMaxChars int
+
+	lastDownloadAt       time.Time
+	lastDownloadURL      string
+	lastDownloadMaxBytes int
 }
 
 // NewCallRecorder returns an empty recorder ready to be handed to the
@@ -100,6 +108,22 @@ func (r *CallRecorder) LastFetch() (time.Time, []string, int) {
 	copied := make([]string, len(r.lastFetchURLs))
 	copy(copied, r.lastFetchURLs)
 	return r.lastFetchAt, copied, r.lastFetchMaxChars
+}
+
+func (r *CallRecorder) recordDownload(rawURL string, maxBytes int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lastDownloadAt = time.Now().UTC()
+	r.lastDownloadURL = rawURL
+	r.lastDownloadMaxBytes = maxBytes
+}
+
+// LastDownload returns a snapshot of the most recent download call: when it
+// was made, its URL, and the max_bytes it passed.
+func (r *CallRecorder) LastDownload() (time.Time, string, int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastDownloadAt, r.lastDownloadURL, r.lastDownloadMaxBytes
 }
 
 // NewService builds a tools.Service backed by fixture search, fetch, and
@@ -216,4 +240,90 @@ func (f localTestFetcher) FetchURLResultsWithOptions(_ context.Context, urls []s
 		})
 	}
 	return results
+}
+
+const (
+	localFixtureNotFoundError = "local test fixture not found"
+	contentTypePDF            = "application/pdf"
+	contentTypeCSV            = "text/csv; charset=utf-8"
+	contentTypeHTML           = "text/html; charset=utf-8"
+)
+
+func (f localTestFetcher) DownloadURL(_ context.Context, rawURL string, opts fetch.DownloadOptions) fetch.DownloadResult {
+	if f.recorder != nil {
+		f.recorder.recordDownload(rawURL, opts.MaxBytes)
+	}
+
+	target, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || target.Hostname() == "" || target.User != nil || (target.Scheme != "https" && target.Scheme != "http") {
+		return fetch.DownloadResult{URL: rawURL, Status: fetch.FetchStatusFailed, Error: localFixtureNotFoundError}
+	}
+	target.Fragment = ""
+	normalizedURL := target.String()
+
+	effectiveMaxBytes := opts.MaxBytes
+	if effectiveMaxBytes <= 0 {
+		effectiveMaxBytes = fetch.DefaultMaxDownloadBytes
+	}
+	if effectiveMaxBytes > fetch.MaxDownloadBytes {
+		effectiveMaxBytes = fetch.MaxDownloadBytes
+	}
+
+	var (
+		raw         []byte
+		contentType string
+		markdown    string
+	)
+	switch normalizedURL {
+	case "https://local.test/cats/almanac.pdf":
+		raw = []byte("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n")
+		contentType = contentTypePDF
+		markdown = "# Local Cat Almanac 2026\n\nNimbus naps for exactly 17 minutes after breakfast before inspecting the window."
+	case "https://local.test/cats/metrics.csv":
+		raw = []byte("cat,nap_minutes,cushion\nNimbus,17,saffron\n")
+		contentType = contentTypeCSV
+	case "https://local.test/cats/almanac":
+		markdown = "Local Cat Almanac 2026 says Nimbus naps for exactly 17 minutes after breakfast before inspecting the window."
+		raw = []byte("<!doctype html><html><body><p>" + markdown + "</p></body></html>")
+		contentType = contentTypeHTML
+	case "https://local.test/cats/gazette":
+		markdown = "Neighborhood Cat Gazette reports that the cats in the sunroom prefer saffron cushions because they stay warm in the afternoon light."
+		raw = []byte("<!doctype html><html><body><p>" + markdown + "</p></body></html>")
+		contentType = contentTypeHTML
+	case "https://local.test/blocked-page":
+		markdown = "This fixture contains the " + localTestBlockedTrigger + " phrase so that the injection safeguard marks the fetch blocked."
+		raw = []byte(markdown)
+		contentType = contentTypeHTML
+	default:
+		return fetch.DownloadResult{
+			URL:    rawURL,
+			Status: fetch.FetchStatusFailed,
+			Error:  localFixtureNotFoundError,
+		}
+	}
+
+	if len(raw) > effectiveMaxBytes {
+		return fetch.DownloadResult{
+			URL:    rawURL,
+			Status: fetch.FetchStatusFailed,
+			Error:  fetch.DownloadTooLargeError,
+		}
+	}
+
+	var truncated bool
+	if markdown != "" {
+		markdown, truncated = fetch.TruncateTo(markdown, fetch.DefaultMaxContentLength)
+	}
+	sum := sha256.Sum256(raw)
+	return fetch.DownloadResult{
+		URL:         rawURL,
+		FinalURL:    normalizedURL,
+		Status:      fetch.FetchStatusCompleted,
+		ContentType: contentType,
+		SizeBytes:   len(raw),
+		SHA256:      hex.EncodeToString(sum[:]),
+		Base64:      base64.StdEncoding.EncodeToString(raw),
+		Markdown:    markdown,
+		Truncated:   truncated,
+	}
 }

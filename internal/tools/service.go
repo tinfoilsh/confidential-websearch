@@ -1,11 +1,16 @@
 package tools
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/tinfoilsh/confidential-websearch/internal/fetch"
@@ -28,7 +33,11 @@ const (
 	// when the caller does not specify max_content_chars.
 	defaultMaxContentChars = 700
 
-	blockedContentError = "content blocked by safety filters"
+	blockedContentError            = "content blocked by safety filters"
+	downloadUnavailableError       = "download unavailable"
+	downloadFailedError            = "download failed"
+	invalidDownloadPayloadError    = "invalid download payload"
+	synthesizedDownloadContentType = "text/markdown; charset=utf-8"
 )
 
 // ErrInjectionCheckUnavailable is returned when prompt-injection screening is
@@ -50,6 +59,10 @@ type DetailedURLFetcher interface {
 
 type ConfigurableURLFetcher interface {
 	FetchURLResultsWithOptions(ctx context.Context, urls []string, opts fetch.Options) []fetch.URLResult
+}
+
+type URLDownloader interface {
+	DownloadURL(ctx context.Context, rawURL string, opts fetch.DownloadOptions) fetch.DownloadResult
 }
 
 type SafeguardChecker interface {
@@ -84,6 +97,11 @@ type SearchOutcome struct {
 
 type FetchOutcome struct {
 	Results         []fetch.URLResult
+	PromptInjection safeguard.PromptInjectionSummary
+}
+
+type DownloadOutcome struct {
+	Result          fetch.DownloadResult
 	PromptInjection safeguard.PromptInjectionSummary
 }
 
@@ -205,16 +223,32 @@ func (s *Service) FetchDetailed(ctx context.Context, urls []string, opts Options
 		urls = urls[:MaxFetchURLs]
 	}
 
+	results := s.fetchRawResults(ctx, urls, opts.MaxContentCharacters)
+
+	filtered, summary, err := filterFetchResults(ctx, s.safeguard, opts.InjectionCheckEnabled, results)
+	if err != nil {
+		return FetchOutcome{}, err
+	}
+
+	return FetchOutcome{
+		Results:         filtered,
+		PromptInjection: summary,
+	}, nil
+}
+
+func (s *Service) fetchRawResults(ctx context.Context, urls []string, maxContentCharacters int) []fetch.URLResult {
 	var results []fetch.URLResult
 	switch f := s.fetcher.(type) {
 	case ConfigurableURLFetcher:
-		results = f.FetchURLResultsWithOptions(ctx, urls, fetch.Options{MaxContentChars: opts.MaxContentCharacters})
+		results = f.FetchURLResultsWithOptions(ctx, urls, fetch.Options{MaxContentChars: maxContentCharacters})
 	case DetailedURLFetcher:
-		results = f.FetchURLResults(ctx, urls)
-		if opts.MaxContentCharacters > 0 {
+		fetched := f.FetchURLResults(ctx, urls)
+		results = make([]fetch.URLResult, len(fetched))
+		copy(results, fetched)
+		if maxContentCharacters > 0 {
 			for i := range results {
 				if results[i].Status == fetch.FetchStatusCompleted && results[i].Content != "" {
-					content, truncated := fetch.TruncateTo(results[i].Content, opts.MaxContentCharacters)
+					content, truncated := fetch.TruncateTo(results[i].Content, maxContentCharacters)
 					results[i].Content = content
 					results[i].Truncated = results[i].Truncated || truncated
 				}
@@ -242,9 +276,9 @@ func (s *Service) FetchDetailed(ctx context.Context, urls []string, opts Options
 			page := queue[0]
 			pagesByURL[rawURL] = queue[1:]
 			content, truncated := page.Content, page.Truncated
-			if opts.MaxContentCharacters > 0 {
+			if maxContentCharacters > 0 {
 				var didTruncate bool
-				content, didTruncate = fetch.TruncateTo(content, opts.MaxContentCharacters)
+				content, didTruncate = fetch.TruncateTo(content, maxContentCharacters)
 				truncated = truncated || didTruncate
 			}
 			results = append(results, fetch.URLResult{
@@ -255,16 +289,171 @@ func (s *Service) FetchDetailed(ctx context.Context, urls []string, opts Options
 			})
 		}
 	}
+	return results
+}
 
-	filtered, summary, err := filterFetchResults(ctx, s.safeguard, opts.InjectionCheckEnabled, results)
-	if err != nil {
-		return FetchOutcome{}, err
+func (s *Service) Download(ctx context.Context, rawURL string, opts Options, maxBytes int) (DownloadOutcome, error) {
+	if strings.TrimSpace(rawURL) == "" {
+		return DownloadOutcome{}, fmt.Errorf("url is required")
+	}
+	if opts.InjectionCheckEnabled && s.safeguard == nil {
+		return DownloadOutcome{}, ErrInjectionCheckUnavailable
 	}
 
-	return FetchOutcome{
-		Results:         filtered,
-		PromptInjection: summary,
+	effectiveMaxBytes := maxBytes
+	if effectiveMaxBytes <= 0 {
+		effectiveMaxBytes = fetch.DefaultMaxDownloadBytes
+	}
+	if effectiveMaxBytes > fetch.MaxDownloadBytes {
+		effectiveMaxBytes = fetch.MaxDownloadBytes
+	}
+
+	if s.fetcher == nil {
+		return DownloadOutcome{
+			Result: fetch.DownloadResult{
+				URL:    rawURL,
+				Status: fetch.FetchStatusFailed,
+				Error:  downloadUnavailableError,
+			},
+			PromptInjection: safeguard.SummarizeInjectionChecks(opts.InjectionCheckEnabled, 0, 0),
+		}, nil
+	}
+
+	var result fetch.DownloadResult
+	if downloader, ok := s.fetcher.(URLDownloader); ok {
+		result = downloader.DownloadURL(ctx, rawURL, fetch.DownloadOptions{MaxBytes: effectiveMaxBytes})
+	} else {
+		result = s.synthesizeDownload(ctx, rawURL, effectiveMaxBytes)
+	}
+
+	if result.Status != fetch.FetchStatusCompleted {
+		return DownloadOutcome{
+			Result:          result,
+			PromptInjection: safeguard.SummarizeInjectionChecks(opts.InjectionCheckEnabled, 0, 0),
+		}, nil
+	}
+
+	raw, err := base64.StdEncoding.DecodeString(result.Base64)
+	if err != nil {
+		return DownloadOutcome{
+			Result: fetch.DownloadResult{
+				URL:    result.URL,
+				Status: fetch.FetchStatusFailed,
+				Error:  invalidDownloadPayloadError,
+			},
+			PromptInjection: safeguard.SummarizeInjectionChecks(opts.InjectionCheckEnabled, 0, 0),
+		}, nil
+	}
+
+	screened, err := screenItems(ctx, s.safeguard, opts.InjectionCheckEnabled, []string{downloadScreeningText(result, raw)})
+	if err != nil {
+		return DownloadOutcome{}, err
+	}
+
+	status := screened.statuses[0]
+	if status == safeguard.InjectionStatusBlocked {
+		result = fetch.DownloadResult{
+			URL:            result.URL,
+			Status:         fetch.FetchStatusFailed,
+			Error:          blockedContentError,
+			InjectionCheck: safeguard.InjectionStatusBlocked,
+		}
+	} else {
+		result.InjectionCheck = status
+	}
+
+	return DownloadOutcome{
+		Result:          result,
+		PromptInjection: screened.summary,
 	}, nil
+}
+
+func (s *Service) synthesizeDownload(ctx context.Context, rawURL string, maxBytes int) fetch.DownloadResult {
+	fetched := s.fetchRawResults(ctx, []string{rawURL}, fetch.NoContentLengthLimit)
+	if len(fetched) == 0 || fetched[0].Status != fetch.FetchStatusCompleted {
+		errMsg := downloadFailedError
+		if len(fetched) > 0 && fetched[0].Error != "" {
+			errMsg = fetched[0].Error
+		}
+		return fetch.DownloadResult{
+			URL:    rawURL,
+			Status: fetch.FetchStatusFailed,
+			Error:  errMsg,
+		}
+	}
+	if fetched[0].Truncated {
+		return fetch.DownloadResult{
+			URL:    rawURL,
+			Status: fetch.FetchStatusFailed,
+			Error:  fetch.DownloadTooLargeError,
+		}
+	}
+
+	raw := []byte(fetched[0].Content)
+	if len(raw) == 0 {
+		return fetch.DownloadResult{
+			URL:    rawURL,
+			Status: fetch.FetchStatusFailed,
+			Error:  fetch.EmptyContentError,
+		}
+	}
+	if len(raw) > maxBytes {
+		return fetch.DownloadResult{
+			URL:    rawURL,
+			Status: fetch.FetchStatusFailed,
+			Error:  fetch.DownloadTooLargeError,
+		}
+	}
+
+	sum := sha256.Sum256(raw)
+	markdown, truncated := fetch.TruncateTo(fetched[0].Content, fetch.DefaultMaxContentLength)
+	return fetch.DownloadResult{
+		URL:         rawURL,
+		FinalURL:    fetched[0].URL,
+		Status:      fetch.FetchStatusCompleted,
+		ContentType: synthesizedDownloadContentType,
+		SizeBytes:   len(raw),
+		SHA256:      hex.EncodeToString(sum[:]),
+		Base64:      base64.StdEncoding.EncodeToString(raw),
+		Markdown:    markdown,
+		Truncated:   truncated,
+	}
+}
+
+func downloadScreeningText(result fetch.DownloadResult, raw []byte) string {
+	fields := make([]string, 0, 4)
+	markdown := strings.TrimSpace(result.Markdown)
+	for _, field := range []string{result.FinalURL, result.ContentType, markdown} {
+		if field = strings.TrimSpace(field); field != "" {
+			fields = append(fields, field)
+		}
+	}
+	if text, ok := utf8Prefix(raw, fetch.DefaultMaxContentLength); ok && text != "" && text != markdown {
+		fields = append(fields, text)
+	}
+	if len(fields) == 0 {
+		if u := strings.TrimSpace(result.URL); u != "" {
+			fields = append(fields, u)
+		}
+	}
+	return strings.Join(fields, "\n")
+}
+
+func utf8Prefix(raw []byte, maxRunes int) (string, bool) {
+	if len(raw) == 0 || bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) {
+		return "", false
+	}
+	if len(raw) <= maxRunes {
+		return strings.TrimSpace(string(raw)), true
+	}
+	count := 0
+	offset := 0
+	for offset < len(raw) && count < maxRunes {
+		_, size := utf8.DecodeRune(raw[offset:])
+		offset += size
+		count++
+	}
+	return strings.TrimSpace(string(raw[:offset])), true
 }
 
 type screenOutcome struct {

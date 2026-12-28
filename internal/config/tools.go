@@ -17,8 +17,9 @@ var defaultToolsYAML []byte
 // topn, etc.) have a strong hint about what this tool actually takes
 // before they start hallucinating alternatives.
 type ToolDescriptions struct {
-	Search string
-	Fetch  string
+	Search   string
+	Fetch    string
+	Download string
 }
 
 type toolsFile struct {
@@ -44,8 +45,9 @@ func parseToolDescriptions(raw []byte) (ToolDescriptions, error) {
 	}
 
 	descriptions := ToolDescriptions{
-		Search: strings.TrimSpace(parsed.Tools["search"].Description),
-		Fetch:  strings.TrimSpace(parsed.Tools["fetch"].Description),
+		Search:   strings.TrimSpace(parsed.Tools["search"].Description),
+		Fetch:    strings.TrimSpace(parsed.Tools["fetch"].Description),
+		Download: strings.TrimSpace(parsed.Tools["download"].Description),
 	}
 
 	if descriptions.Search == "" {
@@ -53,6 +55,9 @@ func parseToolDescriptions(raw []byte) (ToolDescriptions, error) {
 	}
 	if descriptions.Fetch == "" {
 		return ToolDescriptions{}, fmt.Errorf("tools.yml: tools.fetch.description is empty")
+	}
+	if descriptions.Download == "" {
+		return ToolDescriptions{}, fmt.Errorf("tools.yml: tools.download.description is empty")
 	}
 
 	return descriptions, nil

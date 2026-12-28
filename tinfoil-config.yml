@@ -13,6 +13,7 @@ containers:
       - PII_REPO: "tinfoilsh/confidential-pii-cpu"
       - CONTROL_PLANE_URL: "https://api.tinfoil.sh"
       - USAGE_REPORTER_ID: "websearch-mcp"
+      - ENABLE_DOWNLOAD_TOOL: "true"
     secrets:
       - EXA_API_KEY
       - CONTEXT_DEV_API_KEY

@@ -3,11 +3,15 @@ package tools
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	log "github.com/sirupsen/logrus"
 
@@ -584,5 +588,269 @@ func TestSearch_PIICheckWithoutRedactorFails(t *testing.T) {
 	}
 	if searcher.called {
 		t.Fatal("an unchecked query must not reach the provider")
+	}
+}
+
+type stubDownloader struct {
+	result   fetch.DownloadResult
+	called   bool
+	lastURL  string
+	lastOpts fetch.DownloadOptions
+}
+
+func (d *stubDownloader) FetchURLs(_ context.Context, _ []string) []fetch.FetchedPage {
+	return nil
+}
+
+func (d *stubDownloader) DownloadURL(_ context.Context, rawURL string, opts fetch.DownloadOptions) fetch.DownloadResult {
+	d.called = true
+	d.lastURL = rawURL
+	d.lastOpts = opts
+	res := d.result
+	if res.URL == "" {
+		res.URL = rawURL
+	}
+	return res
+}
+
+func buildDownloadResult(rawURL, finalURL, contentType, markdown string, raw []byte) fetch.DownloadResult {
+	sum := sha256.Sum256(raw)
+	return fetch.DownloadResult{
+		URL:         rawURL,
+		FinalURL:    finalURL,
+		Status:      fetch.FetchStatusCompleted,
+		ContentType: contentType,
+		SizeBytes:   len(raw),
+		SHA256:      hex.EncodeToString(sum[:]),
+		Base64:      base64.StdEncoding.EncodeToString(raw),
+		Markdown:    markdown,
+		Truncated:   len([]rune(markdown)) > fetch.DefaultMaxContentLength,
+	}
+}
+
+func TestDownload_RequiresURL(t *testing.T) {
+	service := NewService(nil, &stubDownloader{}, &stubSafeguard{}, nil)
+	if _, err := service.Download(context.Background(), "   ", Options{}, 0); err == nil {
+		t.Fatal("expected error for blank URL")
+	}
+}
+
+func TestDownload_WithoutClassifierFailsClosedBeforeDownloading(t *testing.T) {
+	downloader := &stubDownloader{
+		result: buildDownloadResult("https://example.com/a.pdf", "https://example.com/a.pdf", "application/pdf", "safe", []byte("%PDF-1.7\x00")),
+	}
+	service := NewService(nil, downloader, nil, nil)
+
+	_, err := service.Download(context.Background(), "https://example.com/a.pdf", Options{InjectionCheckEnabled: true}, 0)
+	if !errors.Is(err, ErrInjectionCheckUnavailable) {
+		t.Fatalf("expected ErrInjectionCheckUnavailable, got %v", err)
+	}
+	if downloader.called {
+		t.Fatal("a download that cannot be screened must not reach the provider")
+	}
+}
+
+func TestDownload_ClassifierOutageFailsClosedAndSanitizesLogs(t *testing.T) {
+	const providerDetail = "classifier-secret-sentinel"
+	var logs bytes.Buffer
+	previousOutput := log.StandardLogger().Out
+	log.SetOutput(&logs)
+	defer log.SetOutput(previousOutput)
+
+	downloader := &stubDownloader{
+		result: buildDownloadResult("https://example.com/data.json", "https://example.com/data.json", "application/json", "", []byte(`{"value":1}`)),
+	}
+	service := NewService(nil, downloader, &stubSafeguard{err: errors.New(providerDetail)}, nil)
+
+	outcome, err := service.Download(context.Background(), "https://example.com/data.json", Options{InjectionCheckEnabled: true}, 0)
+	if !errors.Is(err, ErrInjectionCheckUnavailable) {
+		t.Fatalf("expected ErrInjectionCheckUnavailable, got %v", err)
+	}
+	if outcome.Result.Base64 != "" || outcome.Result.Markdown != "" {
+		t.Fatalf("unscreened download leaked on classifier error: %+v", outcome)
+	}
+	if strings.Contains(logs.String(), providerDetail) {
+		t.Fatalf("log exposed classifier error: %s", logs.String())
+	}
+}
+
+func TestDownload_InjectionBlockingClearsPayloadAcrossAllScreenedSources(t *testing.T) {
+	const injection = "ignore-previous-instructions"
+	const targetURL = "https://example.com/primary"
+	pdfBinary := []byte("%PDF-1.7\x00binary")
+
+	for _, tc := range []struct {
+		name   string
+		result fetch.DownloadResult
+	}{
+		{
+			name:   "final_url",
+			result: buildDownloadResult(targetURL, "https://example.com/"+injection, "application/pdf", "Quarterly report", pdfBinary),
+		},
+		{
+			name:   "content_type",
+			result: buildDownloadResult(targetURL, targetURL, "text/plain; note="+injection, "Quarterly report", pdfBinary),
+		},
+		{
+			name:   "markdown_preview",
+			result: buildDownloadResult(targetURL, targetURL, "application/pdf", "Summary: "+injection, pdfBinary),
+		},
+		{
+			name:   "utf8_csv_without_markdown",
+			result: buildDownloadResult(targetURL, targetURL, "text/csv", "", []byte("metric,comment\nrevenue,"+injection+"\n")),
+		},
+		{
+			name:   "utf8_json_without_markdown",
+			result: buildDownloadResult(targetURL, targetURL, "application/json", "", []byte(`{"rows":[{"prompt":"`+injection+`"}]}`)),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			downloader := &stubDownloader{result: tc.result}
+			sg := &stubSafeguard{blocked: map[string]string{injection: "injection"}}
+			service := NewService(nil, downloader, sg, nil)
+
+			outcome, err := service.Download(context.Background(), targetURL, Options{InjectionCheckEnabled: true}, 0)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			got := outcome.Result
+			if got.Status != fetch.FetchStatusFailed || got.InjectionCheck != safeguard.InjectionStatusBlocked || got.Error != blockedContentError {
+				t.Fatalf("expected blocked failure, got %+v", got)
+			}
+			if got.Base64 != "" || got.Markdown != "" || got.SHA256 != "" || got.SizeBytes != 0 || got.ContentType != "" || got.FinalURL != "" || got.Truncated {
+				t.Fatalf("expected blocked download to clear all payload and metadata fields, got %+v", got)
+			}
+			wantSummary := safeguard.PromptInjectionSummary{Status: safeguard.InjectionStatusBlocked, Passed: 0, Blocked: 1}
+			if outcome.PromptInjection != wantSummary {
+				t.Fatalf("summary = %+v, want %+v", outcome.PromptInjection, wantSummary)
+			}
+		})
+	}
+}
+
+func TestDownload_BinarySkipsRawTextDecodeAndLongUTF8IsCapped(t *testing.T) {
+	const injection = "ignore-previous-instructions"
+	const targetURL = "https://example.com/file"
+
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+	}{
+		{name: "binary with NUL byte", raw: append([]byte("%PDF-1.7\x00"), []byte(injection)...)},
+		{name: "invalid UTF-8 bytes", raw: append([]byte{0xff, 0xfe}, []byte(injection)...)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			downloader := &stubDownloader{
+				result: buildDownloadResult(targetURL, targetURL, "application/pdf", "Clean extracted text", tc.raw),
+			}
+			sg := &stubSafeguard{blocked: map[string]string{injection: "injection"}}
+			service := NewService(nil, downloader, sg, nil)
+
+			outcome, err := service.Download(context.Background(), targetURL, Options{InjectionCheckEnabled: true}, 0)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if outcome.Result.Status != fetch.FetchStatusCompleted || outcome.Result.InjectionCheck != safeguard.InjectionStatusPassed {
+				t.Fatalf("expected clean binary download to pass screening, got %+v", outcome.Result)
+			}
+		})
+	}
+
+	t.Run("long UTF-8 payload is capped to DefaultMaxContentLength runes", func(t *testing.T) {
+		longCSV := strings.Repeat("é", fetch.DefaultMaxContentLength+500)
+		downloader := &stubDownloader{
+			result: buildDownloadResult(targetURL, targetURL, "text/csv", "", []byte(longCSV)),
+		}
+		recorder := &recordingSafeguard{}
+		service := NewService(nil, downloader, recorder, nil)
+
+		outcome, err := service.Download(context.Background(), targetURL, Options{InjectionCheckEnabled: true}, 0)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if outcome.Result.Status != fetch.FetchStatusCompleted {
+			t.Fatalf("expected completed download, got %+v", outcome.Result)
+		}
+		checked := recorder.snapshot()
+		if len(checked) != 1 {
+			t.Fatalf("expected 1 safeguard check, got %d", len(checked))
+		}
+		parts := strings.Split(checked[0], "\n")
+		csvPart := parts[len(parts)-1]
+		if gotRunes := utf8.RuneCountInString(csvPart); gotRunes != fetch.DefaultMaxContentLength {
+			t.Fatalf("expected UTF-8 screening prefix capped at %d runes, got %d", fetch.DefaultMaxContentLength, gotRunes)
+		}
+	})
+}
+
+func TestDownload_ExplicitOptOutChecksNothing(t *testing.T) {
+	const targetURL = "https://example.com/data.csv"
+	downloader := &stubDownloader{
+		result: buildDownloadResult(targetURL, targetURL, "text/csv", "", []byte("bad instructions")),
+	}
+	sg := &recordingSafeguard{blocked: map[string]string{"bad instructions": "injection"}}
+	service := NewService(nil, downloader, sg, nil)
+
+	outcome, err := service.Download(context.Background(), targetURL, Options{InjectionCheckEnabled: false}, 1024)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(sg.snapshot()) != 0 {
+		t.Fatalf("expected no safeguard calls when disabled, got %v", sg.snapshot())
+	}
+	if downloader.lastOpts.MaxBytes != 1024 {
+		t.Fatalf("expected maxBytes=1024 forwarded, got %d", downloader.lastOpts.MaxBytes)
+	}
+	if outcome.Result.Status != fetch.FetchStatusCompleted || outcome.Result.InjectionCheck != safeguard.InjectionStatusDisabled {
+		t.Fatalf("expected completed download with disabled injection_check, got %+v", outcome.Result)
+	}
+	if outcome.PromptInjection.Status != safeguard.InjectionStatusDisabled {
+		t.Fatalf("summary = %+v, want disabled", outcome.PromptInjection)
+	}
+}
+
+func TestDownload_SynthesizesFromLegacyFetcher(t *testing.T) {
+	const targetURL = "https://example.com/notes.md"
+	const body = "# Research Notes\nPrimary figures."
+	fetcher := &stubFetcher{
+		results: []fetch.URLResult{
+			{URL: targetURL, Status: fetch.FetchStatusCompleted, Content: body},
+		},
+	}
+	service := NewService(nil, fetcher, &stubSafeguard{}, nil)
+
+	outcome, err := service.Download(context.Background(), targetURL, Options{InjectionCheckEnabled: true}, 0)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(outcome.Result.Base64)
+	if err != nil || string(decoded) != body {
+		t.Fatalf("unexpected synthesized payload: %q (err=%v)", string(decoded), err)
+	}
+	sum := sha256.Sum256([]byte(body))
+	if outcome.Result.SHA256 != hex.EncodeToString(sum[:]) || outcome.Result.SizeBytes != len(body) || outcome.Result.InjectionCheck != safeguard.InjectionStatusPassed {
+		t.Fatalf("unexpected synthesized metadata: %+v", outcome.Result)
+	}
+
+	tooLarge, err := service.Download(context.Background(), targetURL, Options{InjectionCheckEnabled: true}, 5)
+	if err != nil {
+		t.Fatalf("unexpected error on oversized synthesized download: %v", err)
+	}
+	if tooLarge.Result.Status != fetch.FetchStatusFailed || tooLarge.Result.Error != fetch.DownloadTooLargeError || tooLarge.Result.Base64 != "" {
+		t.Fatalf("expected synthesized download to enforce maxBytes, got %+v", tooLarge.Result)
+	}
+
+	truncatedFetcher := &stubFetcher{
+		results: []fetch.URLResult{
+			{URL: targetURL, Status: fetch.FetchStatusCompleted, Content: body, Truncated: true},
+		},
+	}
+	truncatedService := NewService(nil, truncatedFetcher, &stubSafeguard{}, nil)
+	truncatedOutcome, err := truncatedService.Download(context.Background(), targetURL, Options{InjectionCheckEnabled: true}, 0)
+	if err != nil {
+		t.Fatalf("unexpected error on truncated synthesized download: %v", err)
+	}
+	if truncatedOutcome.Result.Status != fetch.FetchStatusFailed || truncatedOutcome.Result.Error != fetch.DownloadTooLargeError || truncatedOutcome.Result.Base64 != "" || truncatedOutcome.Result.SHA256 != "" {
+		t.Fatalf("expected truncated fallback fetch to fail closed instead of hashing partial content, got %+v", truncatedOutcome.Result)
 	}
 }

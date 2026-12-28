@@ -8,7 +8,7 @@ import (
 )
 
 func TestLoad_Defaults(t *testing.T) {
-	envVars := []string{"EXA_API_KEY", "LISTEN_ADDR", "SAFEGUARD_MODEL", "ENABLE_PII_CHECK", "ENABLE_FETCH_INJECTION_CHECK", "ENABLE_SEARCH_INJECTION_CHECK", "CONTROL_PLANE_URL", "USAGE_REPORTER_ID", "USAGE_REPORTER_SECRET", "USAGE_CONTEXT_SECRET"}
+	envVars := []string{"EXA_API_KEY", "LISTEN_ADDR", "SAFEGUARD_MODEL", "ENABLE_PII_CHECK", "ENABLE_FETCH_INJECTION_CHECK", "ENABLE_SEARCH_INJECTION_CHECK", "ENABLE_DOWNLOAD_TOOL", "CONTROL_PLANE_URL", "USAGE_REPORTER_ID", "USAGE_REPORTER_SECRET", "USAGE_CONTEXT_SECRET"}
 	originalValues := make(map[string]string)
 	for _, key := range envVars {
 		originalValues[key] = os.Getenv(key)
@@ -39,6 +39,9 @@ func TestLoad_Defaults(t *testing.T) {
 	if !cfg.EnableSearchInjectionCheck {
 		t.Error("EnableSearchInjectionCheck: expected true by default")
 	}
+	if cfg.EnableDownloadTool {
+		t.Error("EnableDownloadTool: expected false by default")
+	}
 	if cfg.ExaAPIKey != "" {
 		t.Errorf("ExaAPIKey: expected empty, got '%s'", cfg.ExaAPIKey)
 	}
@@ -52,6 +55,7 @@ func TestLoad_Defaults(t *testing.T) {
 
 func TestLoad_CustomValues(t *testing.T) {
 	t.Setenv("CONTEXT_DEV_API_KEY", "scrape-key")
+	t.Setenv("ENABLE_DOWNLOAD_TOOL", "true")
 	os.Setenv("EXA_API_KEY", "test-api-key")
 	os.Setenv("LISTEN_ADDR", ":9000")
 	os.Setenv("SAFEGUARD_MODEL", "custom-safeguard")
@@ -97,6 +101,9 @@ func TestLoad_CustomValues(t *testing.T) {
 	}
 	if cfg.EnableSearchInjectionCheck {
 		t.Error("EnableSearchInjectionCheck: expected false")
+	}
+	if !cfg.EnableDownloadTool {
+		t.Error("EnableDownloadTool: expected true")
 	}
 	if cfg.ControlPlaneURL != "https://controlplane.example" {
 		t.Errorf("ControlPlaneURL: expected custom control plane URL, got '%s'", cfg.ControlPlaneURL)
@@ -183,5 +190,3 @@ func TestGetEnvBool_Unset(t *testing.T) {
 		t.Error("expected false fallback when unset")
 	}
 }
-
-
