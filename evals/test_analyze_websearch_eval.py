@@ -2,6 +2,7 @@ import io
 import json
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -56,6 +57,16 @@ class JudgePromptTest(unittest.TestCase):
         assertion = analyzer.run_assertion("location", "Seattle weather", [], [{}], None, None)
         self.assertFalse(assertion["pass"])
 
+    def test_failed_response_is_not_graded_as_a_complete_answer(self):
+        events = [
+            {"type": "response.output_text.delta", "delta": "Partial answer"},
+            {"type": "response.failed", "response": {"error": {"message": "max_output_tokens"}}},
+        ]
+        stream = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
+        answer, _, _, error = analyzer.parse_stream(stream, "responses")
+        self.assertIsNone(answer)
+        self.assertEqual(error, "max_output_tokens")
+
 
 class JudgeResponseTest(unittest.TestCase):
     grade = {
@@ -78,6 +89,23 @@ class JudgeResponseTest(unittest.TestCase):
         self.assertEqual(request["response_format"]["type"], "json_schema")
         self.assertEqual(set(request["response_format"]["json_schema"]["schema"]["required"]), set(self.grade))
         self.assertEqual(result, {**self.grade, "model": request["model"], "skipped": False})
+
+    def test_rate_limit_honors_retry_after_and_stops_at_budget(self):
+        def limited():
+            return urllib.error.HTTPError(analyzer.DEFAULT_JUDGE_ENDPOINT, 429, "busy", {"Retry-After": "7"}, None)
+
+        args = ({"question": "When?", "content": "Today."}, "", analyzer.DEFAULT_JUDGE_MODEL,
+                analyzer.DEFAULT_JUDGE_ENDPOINT, analyzer.DEFAULT_JUDGE_TIMEOUT)
+        choice = {"message": {"content": json.dumps(self.grade)}, "finish_reason": "stop"}
+        response = io.BytesIO(json.dumps({"choices": [choice]}).encode())
+        with patch("time.sleep") as wait, patch("urllib.request.urlopen", side_effect=[limited(), response]):
+            result = analyzer.grade_with_llm(*args)
+            wait.assert_called_once_with(7)
+            self.assertEqual(result["verdict"], self.grade["verdict"])
+        with patch("time.sleep"), patch("urllib.request.urlopen", side_effect=limited()) as send:
+            result = analyzer.grade_with_llm(*args)
+            self.assertEqual(send.call_count, analyzer.JUDGE_MAX_RETRIES + 1)
+            self.assertIn("429", result["error"])
 
     def test_invalid_or_incomplete_grades_do_not_become_scores(self):
         for grade, finish in [
