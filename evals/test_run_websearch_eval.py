@@ -6,10 +6,21 @@ from pathlib import Path
 import httpx
 
 from analyze_websearch_eval import analyze_file
-from run_websearch_eval import enumerate_cases, fetch_catalog, run_case
+from run_websearch_eval import build_body, enumerate_cases, fetch_catalog, run_case
 
 
 class WebSearchEvalTest(unittest.TestCase):
+    def test_long_answers_have_room_for_reasoning_on_both_apis(self):
+        models = {"gpt-oss-120b": {"endpoints": ["/v1/chat/completions", "/v1/responses"]}}
+        cases = enumerate_cases(models, ["medium"], ["long-answer"])
+        self.assertEqual(len(cases), 4)
+        for case in cases:
+            body = build_body(case, "Question", None)
+            field = "max_completion_tokens" if case.endpoint == "chat" else "max_output_tokens"
+            self.assertEqual(body[field], 16384)
+            self.assertNotIn("reasoning_effort", body)
+            self.assertNotIn("reasoning", body)
+
     def test_catalog_drives_requests_and_saved_answers_on_both_apis(self):
         endpoints = ["/v1/chat/completions", "/v1/responses"]
         model = {

@@ -68,6 +68,9 @@ DEFAULT_TASKS = (
 )
 
 MAX_OUTPUT_TOKENS = 4096
+LONG_ANSWER_TASK = "long-answer"
+LONG_ANSWER_MAX_OUTPUT_TOKENS = 16384
+LONG_ANSWER_TIMEOUT_SECONDS = 600.0
 REASONING_EFFORT = "low"
 
 REQUEST_TIMEOUT_SECONDS = 300.0
@@ -102,7 +105,7 @@ _PROMPTS_REAL = {
         "first few results are reporting. Cite every result you mention."
     ),
     "domains": "What is Python? Cite only official sources.",
-    "long-answer": (
+    LONG_ANSWER_TASK: (
         "Profile 12 different US national parks. For each, name its state, "
         "describe a distinctive natural feature in 60 to 80 words, and cite "
         "the park's own National Park Service page. Use 12 distinct sources."
@@ -160,13 +163,13 @@ def build_body(case: Case, prompt: str, max_content_chars: int | None) -> dict[s
     if case.endpoint == "chat":
         body["messages"] = [{"role": "user", "content": prompt}]
         body["web_search_options"] = options
-        body["max_completion_tokens"] = MAX_OUTPUT_TOKENS
+        body["max_completion_tokens"] = case.output_tokens
         if case.reasoning_effort:
             body["reasoning_effort"] = case.reasoning_effort
     else:
         body["input"] = prompt
         body["tools"] = [{"type": "web_search", **options}]
-        body["max_output_tokens"] = MAX_OUTPUT_TOKENS
+        body["max_output_tokens"] = case.output_tokens
         if case.reasoning_effort:
             body["reasoning"] = {"effort": case.reasoning_effort}
     return body
@@ -182,6 +185,14 @@ class Case:
     ctx: str
     task: str
     reasoning_effort: str | None = None
+
+    @property
+    def output_tokens(self) -> int:
+        return LONG_ANSWER_MAX_OUTPUT_TOKENS if self.task == LONG_ANSWER_TASK else MAX_OUTPUT_TOKENS
+
+    @property
+    def timeout(self) -> float:
+        return LONG_ANSWER_TIMEOUT_SECONDS if self.task == LONG_ANSWER_TASK else REQUEST_TIMEOUT_SECONDS
 
     def filename(self) -> str:
         safe_model = self.model.replace("/", "_")
@@ -327,7 +338,7 @@ def run_case(
             base.rstrip("/") + ENDPOINTS[case.endpoint],
             headers=headers,
             json=body,
-            timeout=REQUEST_TIMEOUT_SECONDS,
+            timeout=case.timeout,
         )
         response_text = resp.text
         if resp.status_code >= 400:
@@ -447,7 +458,8 @@ def main() -> int:
             "context_sizes": context_sizes,
             "local_fixtures": args.local_fixtures,
             "max_content_chars": args.max_content_chars,
-            "max_output_tokens": MAX_OUTPUT_TOKENS,
+            "max_output_tokens": {case.task: case.output_tokens for case in cases},
+            "timeout_seconds": {case.task: case.timeout for case in cases},
             "cases": len(cases),
         }
         (out_dir.parent / "run.json").write_text(json.dumps(manifest, indent=2))
