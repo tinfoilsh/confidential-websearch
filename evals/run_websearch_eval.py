@@ -28,9 +28,9 @@ Environment overrides mirror the bash runbook:
                             the driver captures /debug/last-call snapshots.
     CONTEXT_SIZES           space-separated retrieval-depth buckets
                             (default "low medium high").
-    TASKS                   space-separated tasks to run; defaults to the
-                            full set (depth-low depth-medium depth-high
-                            search fetch location domains).
+    TASKS                   space-separated tasks to run; defaults to
+                            depth-low depth-medium depth-high search fetch
+                            location domains. Add long-answer for 12 sources.
     SKIP_LLM_JUDGE=1        skip the LLM-as-judge step in the analyzer.
     CATALOG_URL             override the model catalog endpoint
                             (default https://api.tinfoil.sh/v1/models).
@@ -39,6 +39,7 @@ Environment overrides mirror the bash runbook:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import datetime as dt
 import json
 import os
@@ -54,6 +55,7 @@ import httpx
 
 DEFAULT_BASE = "http://localhost:8090"
 DEFAULT_CATALOG_URL = "https://api.tinfoil.sh/v1/models"
+ENDPOINTS = {"chat": "/v1/chat/completions", "responses": "/v1/responses"}
 DEFAULT_CONTEXT_SIZES = ("low", "medium", "high")
 DEFAULT_TASKS = (
     "depth-low",
@@ -65,9 +67,8 @@ DEFAULT_TASKS = (
     "domains",
 )
 
-CHAT_MAX_TOKENS = 300
-RESP_MAX_TOKENS = 300
-RESP_STREAM_MAX_TOKENS = 500
+MAX_OUTPUT_TOKENS = 4096
+REASONING_EFFORT = "low"
 
 REQUEST_TIMEOUT_SECONDS = 300.0
 
@@ -101,6 +102,11 @@ _PROMPTS_REAL = {
         "first few results are reporting. Cite every result you mention."
     ),
     "domains": "What is Python? Cite only official sources.",
+    "long-answer": (
+        "Profile 12 different US national parks. For each, name its state, "
+        "describe a distinctive natural feature in 60 to 80 words, and cite "
+        "the park's own National Park Service page. Use 12 distinct sources."
+    ),
 }
 
 _PROMPTS_FIXTURE = {
@@ -132,11 +138,6 @@ _PROMPTS_FIXTURE = {
 }
 
 
-def prompt_for_task(task: str, use_fixtures: bool) -> str | None:
-    table = _PROMPTS_FIXTURE if use_fixtures else _PROMPTS_REAL
-    return table.get(task)
-
-
 # Body builders ------------------------------------------------------------
 
 def _task_web_options(task: str, ctx: str) -> dict[str, Any]:
@@ -151,34 +152,24 @@ def _task_web_options(task: str, ctx: str) -> dict[str, Any]:
     return opts
 
 
-def build_chat_body(model: str, prompt: str, ctx: str, task: str, stream: bool) -> dict[str, Any]:
-    return {
-        "model": model,
-        "messages": [{"role": "user", "content": prompt}],
-        "stream": stream,
-        "web_search_options": _task_web_options(task, ctx),
-        "temperature": 0,
-        "max_tokens": CHAT_MAX_TOKENS,
-    }
-
-
-def build_responses_body(model: str, prompt: str, ctx: str, task: str, stream: bool) -> dict[str, Any]:
-    tool: dict[str, Any] = {"type": "web_search", "search_context_size": ctx}
-    if task == "location":
-        tool["user_location"] = {
-            "type": "approximate",
-            "approximate": {"country": "GB", "city": "London"},
-        }
-    if task == "domains":
-        tool["filters"] = {"allowed_domains": ["python.org"]}
-    return {
-        "model": model,
-        "input": prompt,
-        "stream": stream,
-        "tools": [tool],
-        "temperature": 0,
-        "max_output_tokens": RESP_STREAM_MAX_TOKENS if stream else RESP_MAX_TOKENS,
-    }
+def build_body(case: Case, prompt: str, max_content_chars: int | None) -> dict[str, Any]:
+    options = _task_web_options(case.task, case.ctx)
+    if max_content_chars is not None:
+        options["max_content_chars"] = max_content_chars
+    body: dict[str, Any] = {"model": case.model, "stream": case.stream, "temperature": 0}
+    if case.endpoint == "chat":
+        body["messages"] = [{"role": "user", "content": prompt}]
+        body["web_search_options"] = options
+        body["max_completion_tokens"] = MAX_OUTPUT_TOKENS
+        if case.reasoning_effort:
+            body["reasoning_effort"] = case.reasoning_effort
+    else:
+        body["input"] = prompt
+        body["tools"] = [{"type": "web_search", **options}]
+        body["max_output_tokens"] = MAX_OUTPUT_TOKENS
+        if case.reasoning_effort:
+            body["reasoning"] = {"effort": case.reasoning_effort}
+    return body
 
 
 # Runner -------------------------------------------------------------------
@@ -190,6 +181,7 @@ class Case:
     stream: bool
     ctx: str
     task: str
+    reasoning_effort: str | None = None
 
     def filename(self) -> str:
         safe_model = self.model.replace("/", "_")
@@ -199,28 +191,18 @@ class Case:
         )
 
 
-def fetch_catalog(client: httpx.Client, catalog_url: str) -> tuple[list[str], list[str]]:
+def fetch_catalog(client: httpx.Client, catalog_url: str) -> dict[str, dict[str, Any]]:
     resp = client.get(catalog_url, timeout=30.0)
     resp.raise_for_status()
     data = resp.json()
-    chat_models: list[str] = []
-    resp_models: list[str] = []
-    for m in data.get("data", []):
-        if m.get("type") != "chat":
-            continue
-        if not m.get("tool_calling"):
-            continue
-        endpoints = m.get("endpoints", []) or []
-        if "/v1/chat/completions" in endpoints:
-            chat_models.append(m["id"])
-        if "/v1/responses" in endpoints:
-            resp_models.append(m["id"])
-    return chat_models, resp_models
+    return {
+        model["id"]: model for model in data["data"]
+        if model.get("type") == "chat" and model.get("tool_calling")
+    }
 
 
 def enumerate_cases(
-    chat_models: list[str],
-    resp_models: list[str],
+    models: dict[str, dict[str, Any]],
     context_sizes: list[str],
     tasks: list[str],
 ) -> list[Case]:
@@ -231,10 +213,14 @@ def enumerate_cases(
         # to verify flag passthrough, not retrieval depth behavior.
         ctxs = ["medium"] if task in assertion_tasks else context_sizes
         for ctx in ctxs:
-            for endpoint, models in (("chat", chat_models), ("responses", resp_models)):
+            for endpoint, path in ENDPOINTS.items():
                 for stream in (False, True):
-                    for model in models:
-                        cases.append(Case(model, endpoint, stream, ctx, task))
+                    for name, model in models.items():
+                        if path not in (model.get("endpoints") or []):
+                            continue
+                        efforts = model.get("supported_efforts") or []
+                        effort = REASONING_EFFORT if REASONING_EFFORT in efforts else None
+                        cases.append(Case(name, endpoint, stream, ctx, task, effort))
     return cases
 
 
@@ -305,12 +291,6 @@ def _parse_rfc3339(raw: str) -> dt.datetime | None:
         return None
 
 
-def _url_for(endpoint: str, base: str) -> str:
-    if endpoint == "chat":
-        return base.rstrip("/") + "/v1/chat/completions"
-    return base.rstrip("/") + "/v1/responses"
-
-
 def run_case(
     client: httpx.Client,
     base: str,
@@ -319,12 +299,9 @@ def run_case(
     prompt: str,
     out_dir: pathlib.Path,
     mcp_base: str | None,
+    max_content_chars: int | None = None,
 ) -> None:
-    body: dict[str, Any]
-    if case.endpoint == "chat":
-        body = build_chat_body(case.model, prompt, case.ctx, case.task, case.stream)
-    else:
-        body = build_responses_body(case.model, prompt, case.ctx, case.task, case.stream)
+    body = build_body(case, prompt, max_content_chars)
 
     fname = case.filename()
     ext = "sse" if case.stream else "json"
@@ -347,7 +324,7 @@ def run_case(
     response_text = ""
     try:
         resp = client.post(
-            _url_for(case.endpoint, base),
+            base.rstrip("/") + ENDPOINTS[case.endpoint],
             headers=headers,
             json=body,
             timeout=REQUEST_TIMEOUT_SECONDS,
@@ -408,6 +385,9 @@ def main() -> int:
         default=os.environ.get("TASKS", " ".join(DEFAULT_TASKS)),
         help="space-separated task list",
     )
+    parser.add_argument("--models", nargs="+", help="Restrict the run to these catalog model IDs.")
+    parser.add_argument("--workers", type=int, default=1, help="Concurrent requests without fixture snapshots.")
+    parser.add_argument("--max-content-chars", type=int, help="Override the per-result search budget.")
     parser.add_argument(
         "--skip-llm-judge",
         action="store_true",
@@ -420,13 +400,22 @@ def main() -> int:
         print("ERROR: TINFOIL_API_KEY must be set", file=sys.stderr)
         return 2
 
-    context_sizes = [c for c in args.context_sizes.split() if c]
-    tasks = [t for t in args.tasks.split() if t]
+    context_sizes = list(dict.fromkeys(args.context_sizes.split()))
+    tasks = list(dict.fromkeys(args.tasks.split()))
+    if args.workers < 1 or (args.mcp_base and args.workers != 1):
+        parser.error("workers must be positive; /debug/last-call snapshots require one worker")
+    if args.max_content_chars is not None and args.max_content_chars < 1:
+        parser.error("--max-content-chars must be positive")
+    if not context_sizes or not set(context_sizes).issubset(DEFAULT_CONTEXT_SIZES):
+        parser.error("choose context sizes from low, medium, high")
+    prompts = _PROMPTS_FIXTURE if args.local_fixtures else _PROMPTS_REAL
+    if not tasks or not set(tasks).issubset(prompts):
+        parser.error(f"choose tasks from: {', '.join(prompts)}")
 
     script_dir = pathlib.Path(__file__).resolve().parent
-    timestamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    timestamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     out_dir = script_dir / "results" / timestamp / "raw"
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True)
 
     print(f"Websearch eval (router): {args.base}")
     print(f"Output: {out_dir.parent}")
@@ -440,26 +429,38 @@ def main() -> int:
         limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
     ) as client:
         try:
-            chat_models, resp_models = fetch_catalog(client, args.catalog_url)
+            models = fetch_catalog(client, args.catalog_url)
         except httpx.HTTPError as exc:
             print(f"ERROR: could not fetch model catalog from {args.catalog_url}: {exc}")
             return 1
-        if not chat_models and not resp_models:
-            print("ERROR: no supported models found in catalog")
-            return 1
+        if args.models:
+            missing = set(args.models) - models.keys()
+            if missing:
+                parser.error(f"unavailable models: {', '.join(sorted(missing))}")
+            models = {name: models[name] for name in args.models}
+        cases = enumerate_cases(models, context_sizes, tasks)
+        if not cases:
+            parser.error("no supported model endpoints found in catalog")
+        manifest = {
+            "models": list(models),
+            "tasks": tasks,
+            "context_sizes": context_sizes,
+            "local_fixtures": args.local_fixtures,
+            "max_content_chars": args.max_content_chars,
+            "max_output_tokens": MAX_OUTPUT_TOKENS,
+            "cases": len(cases),
+        }
+        (out_dir.parent / "run.json").write_text(json.dumps(manifest, indent=2))
 
-        print(f"Chat completions models: {', '.join(chat_models) or '(none)'}")
-        print(f"Responses models: {', '.join(resp_models) or '(none)'}")
-        print()
+        def evaluate(case: Case) -> None:
+            print(f"  {case.filename()}", flush=True)
+            run_case(
+                client, args.base, api_key, case, prompts[case.task],
+                out_dir, args.mcp_base, args.max_content_chars,
+            )
 
-        cases = enumerate_cases(chat_models, resp_models, context_sizes, tasks)
-        for case in cases:
-            prompt = prompt_for_task(case.task, args.local_fixtures)
-            if prompt is None:
-                print(f"  (no prompt for task {case.task}; skipping)")
-                continue
-            print(f"  {case.filename()}")
-            run_case(client, args.base, api_key, case, prompt, out_dir, args.mcp_base)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
+            list(pool.map(evaluate, cases))
 
     print()
     print("Raw results saved. Running analysis...")

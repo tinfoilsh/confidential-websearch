@@ -256,7 +256,8 @@ def analyze_file(results_dir, fname):
     elapsed = 0
     if os.path.exists(elapsed_path):
         try:
-            elapsed = int(open(elapsed_path).read().strip())
+            with open(elapsed_path) as fh:
+                elapsed = int(fh.read().strip())
         except ValueError:
             pass
 
@@ -277,7 +278,8 @@ def analyze_file(results_dir, fname):
     transport_error = ""
     if os.path.exists(err_path):
         try:
-            transport_error = open(err_path).read().strip()[:300]
+            with open(err_path) as fh:
+                transport_error = fh.read().strip()[:300]
         except OSError:
             transport_error = ""
 
