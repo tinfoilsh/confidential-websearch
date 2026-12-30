@@ -2,6 +2,7 @@ package safeguard
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 )
@@ -11,6 +12,45 @@ const safeguardRequestTimeout = time.Minute
 // Checker defines the interface for safety checks
 type Checker interface {
 	Check(ctx context.Context, content string) (*CheckResult, error)
+}
+
+// Keep each download segment below the decisions HTTP body limit even
+// after JSON escaping. Check handles smaller model context windows.
+const downloadChunkRunes = 128 * 1024
+
+// CheckDownload shares one deadline across overlapping segments. Checking
+// them in order keeps the classifier's per-item concurrency bound intact.
+func CheckDownload(ctx context.Context, checker Checker, text string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, safeguardRequestTimeout)
+	defer cancel()
+	check := func(part string) (bool, error) {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		result, err := checker.Check(ctx, part)
+		if err != nil {
+			return false, err
+		}
+		if result == nil {
+			return false, errors.New("missing download screening result")
+		}
+		return result.Violation, ctx.Err()
+	}
+
+	start, next, count := 0, 0, 0
+	for offset := range text {
+		if count == downloadChunkRunes-splitOverlapRunes {
+			next = offset
+		}
+		if count == downloadChunkRunes {
+			if blocked, err := check(text[start:offset]); blocked || err != nil {
+				return blocked, err
+			}
+			start, count = next, splitOverlapRunes
+		}
+		count++
+	}
+	return check(text[start:])
 }
 
 // ItemResult contains the check result for a single item

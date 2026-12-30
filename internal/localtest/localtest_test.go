@@ -32,7 +32,7 @@ func TestFixtureDownloadServesPrimaryFilesAndEnforcesSafeguards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fixture PDF download failed: %v", err)
 	}
-	if pdfOutcome.Result.Status != fetch.FetchStatusCompleted || pdfOutcome.Result.ContentType != "application/pdf" || pdfOutcome.Result.Markdown == "" || pdfOutcome.Result.InjectionCheck != safeguard.InjectionStatusPassed {
+	if pdfOutcome.Result.Status != fetch.FetchStatusCompleted || pdfOutcome.Result.ContentType != "application/pdf" || pdfOutcome.Result.Markdown == "" || pdfOutcome.Result.InjectionCheck != safeguard.InjectionStatusExtractedTextOnly {
 		t.Fatalf("unexpected PDF download result: %+v", pdfOutcome.Result)
 	}
 	rawPDF, err := base64.StdEncoding.DecodeString(pdfOutcome.Result.Base64)

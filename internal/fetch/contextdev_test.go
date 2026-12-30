@@ -167,7 +167,6 @@ func TestContextDevDownloadWithZDR(t *testing.T) {
 
 	inputURL := requested + "#page=3"
 	got := f.DownloadURL(t.Context(), inputURL, DownloadOptions{})
-	wantMarkdown, wantTruncated := TruncateTo(longMarkdown, DefaultMaxContentLength)
 	want := DownloadResult{
 		URL:         inputURL,
 		FinalURL:    finalURL,
@@ -176,8 +175,7 @@ func TestContextDevDownloadWithZDR(t *testing.T) {
 		SizeBytes:   len(rawPDF),
 		SHA256:      wantSHA,
 		Base64:      wantBase64,
-		Markdown:    wantMarkdown,
-		Truncated:   wantTruncated,
+		Markdown:    longMarkdown,
 	}
 	if got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
@@ -249,7 +247,7 @@ func TestContextDevDownloadAllowsLargeEnvelopeWhilePreservingFetchCap(t *testing
 	})
 
 	dl := f.DownloadURL(t.Context(), "https://example.com/dataset.bin", DownloadOptions{})
-	if dl.Status != FetchStatusCompleted || dl.SizeBytes != MaxDownloadBytes || !dl.Truncated {
+	if dl.Status != FetchStatusCompleted || dl.SizeBytes != MaxDownloadBytes || dl.Truncated || dl.Markdown != largeMarkdown {
 		t.Fatalf("expected 16 MiB download with 12 MiB markdown (~33.4 MiB envelope) to succeed under 48 MiB envelope cap, got status=%q err=%q size=%d truncated=%v", dl.Status, dl.Error, dl.SizeBytes, dl.Truncated)
 	}
 

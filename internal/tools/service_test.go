@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"unicode/utf8"
 
 	log "github.com/sirupsen/logrus"
 
@@ -624,7 +623,6 @@ func buildDownloadResult(rawURL, finalURL, contentType, markdown string, raw []b
 		SHA256:      hex.EncodeToString(sum[:]),
 		Base64:      base64.StdEncoding.EncodeToString(raw),
 		Markdown:    markdown,
-		Truncated:   len([]rune(markdown)) > fetch.DefaultMaxContentLength,
 	}
 }
 
@@ -689,7 +687,7 @@ func TestDownload_InjectionBlockingClearsPayloadAcrossAllScreenedSources(t *test
 		},
 		{
 			name:   "content_type",
-			result: buildDownloadResult(targetURL, targetURL, "text/plain; note="+injection, "Quarterly report", pdfBinary),
+			result: buildDownloadResult(targetURL, targetURL, "text/plain; note="+injection, "Quarterly report", []byte("Quarterly report")),
 		},
 		{
 			name:   "markdown_preview",
@@ -702,6 +700,14 @@ func TestDownload_InjectionBlockingClearsPayloadAcrossAllScreenedSources(t *test
 		{
 			name:   "utf8_json_without_markdown",
 			result: buildDownloadResult(targetURL, targetURL, "application/json", "", []byte(`{"rows":[{"prompt":"`+injection+`"}]}`)),
+		},
+		{
+			name:   "after_clean_preview",
+			result: buildDownloadResult(targetURL, targetURL, "text/csv", "Clean preview", []byte(strings.Repeat("é", fetch.DefaultMaxContentLength)+injection)),
+		},
+		{
+			name:   "after_pdf_preview",
+			result: buildDownloadResult(targetURL, targetURL, "application/pdf", strings.Repeat("a", fetch.DefaultMaxContentLength)+injection, pdfBinary),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -728,7 +734,7 @@ func TestDownload_InjectionBlockingClearsPayloadAcrossAllScreenedSources(t *test
 	}
 }
 
-func TestDownload_BinarySkipsRawTextDecodeAndLongUTF8IsCapped(t *testing.T) {
+func TestDownload_BinaryScreeningReportsOnlyWhatWasChecked(t *testing.T) {
 	const injection = "ignore-previous-instructions"
 	const targetURL = "https://example.com/file"
 
@@ -750,37 +756,42 @@ func TestDownload_BinarySkipsRawTextDecodeAndLongUTF8IsCapped(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if outcome.Result.Status != fetch.FetchStatusCompleted || outcome.Result.InjectionCheck != safeguard.InjectionStatusPassed {
-				t.Fatalf("expected clean binary download to pass screening, got %+v", outcome.Result)
+			if outcome.Result.Status != fetch.FetchStatusCompleted || outcome.Result.InjectionCheck != safeguard.InjectionStatusExtractedTextOnly || outcome.PromptInjection.Passed != 1 {
+				t.Fatalf("expected only the extracted text and metadata to be screened, got %+v", outcome)
+			}
+			downloader.result.Markdown = ""
+			outcome, err = service.Download(t.Context(), targetURL, Options{InjectionCheckEnabled: true}, 0)
+			if !errors.Is(err, ErrInjectionCheckUnavailable) || outcome != (DownloadOutcome{}) {
+				t.Fatalf("expected no file without extractable text, got %+v, %v", outcome, err)
 			}
 		})
 	}
+}
 
-	t.Run("long UTF-8 payload is capped to DefaultMaxContentLength runes", func(t *testing.T) {
-		longCSV := strings.Repeat("é", fetch.DefaultMaxContentLength+500)
-		downloader := &stubDownloader{
-			result: buildDownloadResult(targetURL, targetURL, "text/csv", "", []byte(longCSV)),
+func TestDownload_TextMustBeScreenedInFull(t *testing.T) {
+	const targetURL = "https://example.com/data.csv"
+	const tail = "last row"
+	body := strings.Repeat("é", fetch.DefaultMaxContentLength) + tail
+	dl := &stubDownloader{result: buildDownloadResult(targetURL, targetURL, "text/csv", body, []byte(body))}
+	recorder := &recordingSafeguard{}
+	opts := Options{InjectionCheckEnabled: true}
+	outcome, err := NewService(nil, dl, recorder, nil).Download(t.Context(), targetURL, opts, 0)
+	checked := recorder.snapshot()
+	preview, _ := fetch.TruncateTo(body, fetch.DefaultMaxContentLength)
+	if err != nil || len(checked) != 1 || strings.Count(checked[0], body) != 1 || outcome.PromptInjection.Passed != 1 {
+		t.Fatalf("expected the complete text to be screened once: %v, %+v", err, outcome.PromptInjection)
+	}
+	if outcome.Result.Base64 != dl.result.Base64 || !outcome.Result.Truncated || outcome.Result.Markdown != preview {
+		t.Fatal("expected the full file and a truncated preview")
+	}
+	sg := &stubSafeguard{errFor: map[string]error{tail: errors.New("unavailable")}}
+	for _, raw := range []string{body, "invalid\xff", "embedded\x00null"} {
+		dl.result = buildDownloadResult(targetURL, targetURL, "text/csv; charset=utf-8", "preview", []byte(raw))
+		outcome, err := NewService(nil, dl, sg, nil).Download(t.Context(), targetURL, opts, 0)
+		if !errors.Is(err, ErrInjectionCheckUnavailable) || outcome != (DownloadOutcome{}) {
+			t.Fatalf("returned an incompletely screened text file: %v, %+v", err, outcome.PromptInjection)
 		}
-		recorder := &recordingSafeguard{}
-		service := NewService(nil, downloader, recorder, nil)
-
-		outcome, err := service.Download(context.Background(), targetURL, Options{InjectionCheckEnabled: true}, 0)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if outcome.Result.Status != fetch.FetchStatusCompleted {
-			t.Fatalf("expected completed download, got %+v", outcome.Result)
-		}
-		checked := recorder.snapshot()
-		if len(checked) != 1 {
-			t.Fatalf("expected 1 safeguard check, got %d", len(checked))
-		}
-		parts := strings.Split(checked[0], "\n")
-		csvPart := parts[len(parts)-1]
-		if gotRunes := utf8.RuneCountInString(csvPart); gotRunes != fetch.DefaultMaxContentLength {
-			t.Fatalf("expected UTF-8 screening prefix capped at %d runes, got %d", fetch.DefaultMaxContentLength, gotRunes)
-		}
-	})
+	}
 }
 
 func TestDownload_ExplicitOptOutChecksNothing(t *testing.T) {

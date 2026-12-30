@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	InjectionStatusPassed   = "passed"
-	InjectionStatusBlocked  = "blocked"
-	InjectionStatusDisabled = "disabled"
+	InjectionStatusPassed            = "passed"
+	InjectionStatusBlocked           = "blocked"
+	InjectionStatusDisabled          = "disabled"
+	InjectionStatusExtractedTextOnly = "extracted_text_only"
 )
 
 // PromptInjectionSummary summarizes prompt-injection screening across a tool call.
