@@ -301,8 +301,8 @@ func TestSearchHandler_ContentModeDefault(t *testing.T) {
 	if searcher.lastOpts.ContentMode != search.ContentModeHighlights {
 		t.Fatalf("expected default content_mode=highlights, got %q", searcher.lastOpts.ContentMode)
 	}
-	if searcher.lastOpts.MaxContentCharacters != 700 {
-		t.Fatalf("expected default max_content_chars=700, got %d", searcher.lastOpts.MaxContentCharacters)
+	if searcher.lastOpts.MaxContentCharacters != 1500 {
+		t.Fatalf("expected default max_content_chars=1500, got %d", searcher.lastOpts.MaxContentCharacters)
 	}
 }
 

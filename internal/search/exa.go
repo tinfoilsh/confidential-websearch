@@ -23,7 +23,7 @@ const (
 
 	// fallbackExaMaxContentCharacters is the matching last-resort per-result
 	// character budget.
-	fallbackExaMaxContentCharacters = 700
+	fallbackExaMaxContentCharacters = DefaultMaxContentCharacters
 )
 
 // ExaProvider handles web searches using Exa AI
