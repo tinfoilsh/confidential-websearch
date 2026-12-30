@@ -43,6 +43,9 @@ func TestExaProvider_Search_Success(t *testing.T) {
 		if reqBody.NumResults != 3 {
 			t.Errorf("expected numResults 3, got %d", reqBody.NumResults)
 		}
+		if reqBody.Contents == nil || reqBody.Contents.Text == nil || reqBody.Contents.Text.MaxCharacters != DefaultMaxContentCharacters {
+			t.Errorf("expected default character budget in Exa request, got %+v", reqBody.Contents)
+		}
 
 		resp := exaResponse{
 			Results: []struct {

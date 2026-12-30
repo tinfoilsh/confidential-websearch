@@ -67,7 +67,7 @@ type SearchArgs struct {
 	AllowedDomains      []string `json:"allowed_domains,omitempty" jsonschema:"If set, only return results from these domains. Maps to OpenAI filters.allowed_domains."`
 	ExcludedDomains     []string `json:"excluded_domains,omitempty" jsonschema:"If set, drop results from these domains. Useful for filtering out aggregators, SEO farms, or known-low-quality sources."`
 	ContentMode         string   `json:"content_mode,omitempty" jsonschema:"Per-result content granularity: 'highlights' (default) returns key excerpts relevant to the query; 'text' returns the full page text as markdown."`
-	MaxContentChars     int      `json:"max_content_chars,omitempty" jsonschema:"Per-result character budget for the snippet/text returned in each hit. Defaults to 700. Higher values return more context at the cost of more tokens."`
+	MaxContentChars     int      `json:"max_content_chars,omitempty" jsonschema:"Per-result character budget for the snippet/text returned in each hit. Defaults to 1500. Higher values return more context at the cost of more tokens."`
 	Category            string   `json:"category,omitempty" jsonschema:"Restrict results to one of: 'company', 'people', 'research paper', 'news', 'personal site', 'financial report'. Note: 'company' and 'people' disable date filters and excluded_domains."`
 	StartPublishedDate  string   `json:"start_published_date,omitempty" jsonschema:"Only include results published at or after this ISO-8601 date (e.g. '2024-01-01' or '2024-01-01T00:00:00Z')."`
 	EndPublishedDate    string   `json:"end_published_date,omitempty" jsonschema:"Only include results published at or before this ISO-8601 date."`

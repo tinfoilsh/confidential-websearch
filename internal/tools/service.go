@@ -31,7 +31,7 @@ const (
 
 	// defaultMaxContentChars is the per-result snippet/text budget applied
 	// when the caller does not specify max_content_chars.
-	defaultMaxContentChars = 700
+	defaultMaxContentChars = search.DefaultMaxContentCharacters
 
 	blockedContentError            = "content blocked by safety filters"
 	downloadUnavailableError       = "download unavailable"

@@ -7,6 +7,8 @@ import (
 	"time"
 )
 
+const DefaultMaxContentCharacters = 1500
+
 // HTTP client tuning for calls to the Exa API.
 const (
 	httpMaxIdleConns        = 100
