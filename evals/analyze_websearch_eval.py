@@ -25,6 +25,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from http import HTTPStatus
 from typing import Annotated, Literal
 
@@ -529,6 +531,21 @@ def _question_for(result):
     return f"Task: {result['task']}"
 
 
+def _retry_after_seconds(value):
+    if not value:
+        return 0
+    value = value.strip()
+    try:
+        if value.isdecimal():
+            return int(value)
+        deadline = parsedate_to_datetime(value)
+        if deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=timezone.utc)
+        return max(0, deadline.timestamp() - time.time())
+    except (ValueError, OverflowError, OSError):
+        return 0
+
+
 def _judge_http_call(api_key, endpoint, model, prompt, timeout):
     payload = {
         "model": model,
@@ -560,10 +577,8 @@ def _judge_http_call(api_key, endpoint, model, prompt, timeout):
             exc.close()
             if exc.code != HTTPStatus.TOO_MANY_REQUESTS or attempt == JUDGE_MAX_RETRIES:
                 raise
-            retry_after = exc.headers.get("Retry-After", "").strip()
-            delay = JUDGE_BACKOFF_SECONDS * 2**attempt
-            if retry_after.isdigit():
-                delay = max(delay, int(retry_after))
+            retry_after = _retry_after_seconds(exc.headers.get("Retry-After"))
+            delay = max(JUDGE_BACKOFF_SECONDS * 2**attempt, retry_after)
             if delay > timeout:
                 raise
             time.sleep(delay)

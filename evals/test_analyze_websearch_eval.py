@@ -91,18 +91,20 @@ class JudgeResponseTest(unittest.TestCase):
         self.assertEqual(result, {**self.grade, "model": request["model"], "skipped": False})
 
     def test_rate_limit_honors_retry_after_and_stops_at_budget(self):
-        def limited():
-            return urllib.error.HTTPError(analyzer.DEFAULT_JUDGE_ENDPOINT, 429, "busy", {"Retry-After": "7"}, None)
+        def limited(retry_after):
+            return urllib.error.HTTPError(analyzer.DEFAULT_JUDGE_ENDPOINT, 429, "busy", {"Retry-After": retry_after}, None)
 
         args = ({"question": "When?", "content": "Today."}, "", analyzer.DEFAULT_JUDGE_MODEL,
                 analyzer.DEFAULT_JUDGE_ENDPOINT, analyzer.DEFAULT_JUDGE_TIMEOUT)
         choice = {"message": {"content": json.dumps(self.grade)}, "finish_reason": "stop"}
-        response = io.BytesIO(json.dumps({"choices": [choice]}).encode())
-        with patch("time.sleep") as wait, patch("urllib.request.urlopen", side_effect=[limited(), response]):
-            result = analyzer.grade_with_llm(*args)
-            wait.assert_called_once_with(7)
-            self.assertEqual(result["verdict"], self.grade["verdict"])
-        with patch("time.sleep"), patch("urllib.request.urlopen", side_effect=limited()) as send:
+        for header in ("7", "Thu, 01 Jan 1970 00:00:07 GMT"):
+            response = io.BytesIO(json.dumps({"choices": [choice]}).encode())
+            with patch("time.time", return_value=0), patch("time.sleep") as wait, \
+                    patch("urllib.request.urlopen", side_effect=[limited(header), response]):
+                result = analyzer.grade_with_llm(*args)
+                wait.assert_called_once_with(7)
+                self.assertEqual(result["verdict"], self.grade["verdict"])
+        with patch("time.sleep"), patch("urllib.request.urlopen", side_effect=limited("7")) as send:
             result = analyzer.grade_with_llm(*args)
             self.assertEqual(send.call_count, analyzer.JUDGE_MAX_RETRIES + 1)
             self.assertIn("429", result["error"])
