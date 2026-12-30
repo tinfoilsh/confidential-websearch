@@ -87,7 +87,7 @@ type DownloadResult struct {
 	Markdown       string `json:"markdown,omitempty"`
 	Truncated      bool   `json:"truncated,omitempty"`
 	Error          string `json:"error,omitempty"`
-	InjectionCheck string `json:"injection_check,omitempty"`
+	InjectionCheck string `json:"injection_check,omitempty" jsonschema:"passed covers the complete text file. extracted_text_only covers the provider's extracted text and metadata; binary contents remain untrusted. blocked means the file was withheld for prompt injection. disabled means screening was off."`
 }
 
 // Fetcher fetches URL contents via the Exa /contents endpoint.

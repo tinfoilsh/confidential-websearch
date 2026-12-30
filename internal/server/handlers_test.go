@@ -1601,7 +1601,7 @@ func TestNewMCPServer_DownloadToolDiscoveryAndIgnoredArguments(t *testing.T) {
 		t.Fatalf("expected no ignored_arguments for accepted args, got %#v", plainMap["ignored_arguments"])
 	}
 	resObj, _ := plainMap["result"].(map[string]any)
-	if resObj["status"] != fetch.FetchStatusCompleted || resObj["sha256"] != wantSHA || resObj["base64"] != wantB64 || resObj["content_type"] != "application/pdf" || resObj["size_bytes"] != float64(len(rawPDF)) || resObj["injection_check"] != safeguard.InjectionStatusPassed {
+	if resObj["status"] != fetch.FetchStatusCompleted || resObj["sha256"] != wantSHA || resObj["base64"] != wantB64 || resObj["content_type"] != "application/pdf" || resObj["size_bytes"] != float64(len(rawPDF)) || resObj["injection_check"] != safeguard.InjectionStatusExtractedTextOnly {
 		t.Fatalf("unexpected download result: %#v", resObj)
 	}
 

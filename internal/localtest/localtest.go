@@ -310,10 +310,6 @@ func (f localTestFetcher) DownloadURL(_ context.Context, rawURL string, opts fet
 		}
 	}
 
-	var truncated bool
-	if markdown != "" {
-		markdown, truncated = fetch.TruncateTo(markdown, fetch.DefaultMaxContentLength)
-	}
 	sum := sha256.Sum256(raw)
 	return fetch.DownloadResult{
 		URL:         rawURL,
@@ -324,6 +320,5 @@ func (f localTestFetcher) DownloadURL(_ context.Context, rawURL string, opts fet
 		SHA256:      hex.EncodeToString(sum[:]),
 		Base64:      base64.StdEncoding.EncodeToString(raw),
 		Markdown:    markdown,
-		Truncated:   truncated,
 	}
 }

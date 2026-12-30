@@ -199,11 +199,8 @@ func (f *ContextDevFetcher) download(ctx context.Context, target string, maxByte
 	}
 
 	var markdown string
-	var truncated bool
 	if page.Markdown.Requested && page.Markdown.Success {
-		if text := strings.TrimSpace(page.Markdown.Data); text != "" {
-			markdown, truncated = TruncateTo(text, DefaultMaxContentLength)
-		}
+		markdown = strings.TrimSpace(page.Markdown.Data)
 	}
 
 	sum := sha256.Sum256(raw)
@@ -215,6 +212,5 @@ func (f *ContextDevFetcher) download(ctx context.Context, target string, maxByte
 		SHA256:      hex.EncodeToString(sum[:]),
 		Base64:      base64.StdEncoding.EncodeToString(raw),
 		Markdown:    markdown,
-		Truncated:   truncated,
 	}
 }

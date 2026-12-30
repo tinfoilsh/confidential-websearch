@@ -107,7 +107,7 @@ type DownloadArgs struct {
 
 type DownloadToolResult struct {
 	Result           fetch.DownloadResult             `json:"result"`
-	PromptInjection  safeguard.PromptInjectionSummary `json:"prompt_injection" jsonschema:"Summary of prompt-injection screening for the downloaded file."`
+	PromptInjection  safeguard.PromptInjectionSummary `json:"prompt_injection" jsonschema:"Summary of prompt-injection screening for the downloaded text. See result.injection_check for coverage."`
 	IgnoredArguments []string                         `json:"ignored_arguments,omitempty" jsonschema:"Arguments of this call that the download tool does not accept, sorted. They had no effect. Absent when every argument was used."`
 }
 

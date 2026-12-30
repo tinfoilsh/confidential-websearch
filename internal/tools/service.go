@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"strings"
 	"unicode/utf8"
@@ -334,7 +335,7 @@ func (s *Service) Download(ctx context.Context, rawURL string, opts Options, max
 	}
 
 	raw, err := base64.StdEncoding.DecodeString(result.Base64)
-	if err != nil {
+	if err != nil || len(raw) == 0 {
 		return DownloadOutcome{
 			Result: fetch.DownloadResult{
 				URL:    result.URL,
@@ -345,26 +346,36 @@ func (s *Service) Download(ctx context.Context, rawURL string, opts Options, max
 		}, nil
 	}
 
-	screened, err := screenItems(ctx, s.safeguard, opts.InjectionCheckEnabled, []string{downloadScreeningText(result, raw)})
-	if err != nil {
-		return DownloadOutcome{}, err
-	}
-
-	status := screened.statuses[0]
-	if status == safeguard.InjectionStatusBlocked {
-		result = fetch.DownloadResult{
-			URL:            result.URL,
-			Status:         fetch.FetchStatusFailed,
-			Error:          blockedContentError,
-			InjectionCheck: safeguard.InjectionStatusBlocked,
+	result.InjectionCheck = safeguard.InjectionStatusDisabled
+	if opts.InjectionCheckEnabled {
+		text, scope, err := downloadScreeningText(result, raw)
+		if err != nil {
+			return DownloadOutcome{}, err
 		}
-	} else {
-		result.InjectionCheck = status
+		blocked, err := safeguard.CheckDownload(ctx, s.safeguard, text)
+		if err != nil {
+			log.Warn("prompt injection safeguard unavailable; failing closed")
+			return DownloadOutcome{}, ErrInjectionCheckUnavailable
+		}
+		if blocked {
+			return DownloadOutcome{
+				Result: fetch.DownloadResult{
+					URL:            result.URL,
+					Status:         fetch.FetchStatusFailed,
+					Error:          blockedContentError,
+					InjectionCheck: safeguard.InjectionStatusBlocked,
+				},
+				PromptInjection: safeguard.SummarizeInjectionChecks(true, 0, 1),
+			}, nil
+		}
+		result.InjectionCheck = scope
 	}
 
+	preview, truncated := fetch.TruncateTo(result.Markdown, fetch.DefaultMaxContentLength)
+	result.Markdown, result.Truncated = preview, result.Truncated || truncated
 	return DownloadOutcome{
 		Result:          result,
-		PromptInjection: screened.summary,
+		PromptInjection: safeguard.SummarizeInjectionChecks(opts.InjectionCheckEnabled, 1, 0),
 	}, nil
 }
 
@@ -406,7 +417,6 @@ func (s *Service) synthesizeDownload(ctx context.Context, rawURL string, maxByte
 	}
 
 	sum := sha256.Sum256(raw)
-	markdown, truncated := fetch.TruncateTo(fetched[0].Content, fetch.DefaultMaxContentLength)
 	return fetch.DownloadResult{
 		URL:         rawURL,
 		FinalURL:    fetched[0].URL,
@@ -415,45 +425,51 @@ func (s *Service) synthesizeDownload(ctx context.Context, rawURL string, maxByte
 		SizeBytes:   len(raw),
 		SHA256:      hex.EncodeToString(sum[:]),
 		Base64:      base64.StdEncoding.EncodeToString(raw),
-		Markdown:    markdown,
-		Truncated:   truncated,
+		Markdown:    fetched[0].Content,
 	}
 }
 
-func downloadScreeningText(result fetch.DownloadResult, raw []byte) string {
-	fields := make([]string, 0, 4)
-	markdown := strings.TrimSpace(result.Markdown)
-	for _, field := range []string{result.FinalURL, result.ContentType, markdown} {
-		if field = strings.TrimSpace(field); field != "" {
-			fields = append(fields, field)
-		}
+func isTextDownload(contentType string, raw []byte) bool {
+	const (
+		genericType = "application/octet-stream"
+		jsonType    = "application/json"
+		xmlType     = "application/xml"
+		csvType     = "application/csv"
+		textPrefix  = "text/"
+		jsonSuffix  = "+json"
+		xmlSuffix   = "+xml"
+	)
+	mediaType, _, _ := mime.ParseMediaType(contentType)
+	if mediaType == "" || mediaType == genericType {
+		mediaType = http.DetectContentType(raw)
 	}
-	if text, ok := utf8Prefix(raw, fetch.DefaultMaxContentLength); ok && text != "" && text != markdown {
-		fields = append(fields, text)
-	}
-	if len(fields) == 0 {
-		if u := strings.TrimSpace(result.URL); u != "" {
-			fields = append(fields, u)
-		}
-	}
-	return strings.Join(fields, "\n")
+	return strings.HasPrefix(mediaType, textPrefix) || mediaType == jsonType ||
+		mediaType == xmlType || mediaType == csvType ||
+		strings.HasSuffix(mediaType, jsonSuffix) || strings.HasSuffix(mediaType, xmlSuffix)
 }
 
-func utf8Prefix(raw []byte, maxRunes int) (string, bool) {
-	if len(raw) == 0 || bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) {
-		return "", false
+func downloadScreeningText(result fetch.DownloadResult, raw []byte) (string, string, error) {
+	textFile := isTextDownload(result.ContentType, raw)
+	readable := utf8.Valid(raw) && bytes.IndexByte(raw, 0) < 0
+	if result.Truncated || (textFile && !readable) || (!textFile && strings.TrimSpace(result.Markdown) == "") {
+		return "", "", ErrInjectionCheckUnavailable
 	}
-	if len(raw) <= maxRunes {
-		return strings.TrimSpace(string(raw)), true
+
+	fields := []string{result.URL}
+	if result.FinalURL != result.URL {
+		fields = append(fields, result.FinalURL)
 	}
-	count := 0
-	offset := 0
-	for offset < len(raw) && count < maxRunes {
-		_, size := utf8.DecodeRune(raw[offset:])
-		offset += size
-		count++
+	fields = append(fields, result.ContentType, result.Markdown)
+	// Examine readable bytes even if the origin mislabeled them. A binary
+	// format can have an ASCII representation and still require extraction.
+	if readable && string(raw) != result.Markdown {
+		fields = append(fields, string(raw))
 	}
-	return strings.TrimSpace(string(raw[:offset])), true
+	scope := safeguard.InjectionStatusPassed
+	if !textFile {
+		scope = safeguard.InjectionStatusExtractedTextOnly
+	}
+	return strings.Join(fields, "\n"), scope, nil
 }
 
 type screenOutcome struct {
